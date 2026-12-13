@@ -21,11 +21,12 @@ jobs:
         with:
           channel: stable
           cache: true
-      - name: Generate Flutter project and add Turbo Share code
+      - name: Create Flutter project + add Turbo Share
         run: |
           flutter create --org com.m7mdov --project-name turbo_share --platforms=android app
           rm -rf app/lib app/test app/analysis_options.yaml
           cp -r lib app/lib
+          cp -r assets app/assets
           cp pubspec.yaml app/pubspec.yaml
           python3 tool/patch_android.py app
       - name: Build APK
@@ -44,28 +45,43 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          cache: true
-      - name: Generate Flutter project and add Turbo Share code
-        shell: bash
+      # subosito/flutter-action fails on Windows runners ("unzip: command not found"),
+      # so Flutter is installed with git instead.
+      - name: Install Flutter
+        shell: pwsh
+        run: |
+          git clone https://github.com/flutter/flutter.git --branch stable --depth 1 C:\flutter
+          "C:\flutter\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Flutter version
+        shell: pwsh
+        run: |
+          flutter config --no-analytics
+          flutter --version
+      - name: Create Flutter project + add Turbo Share
+        shell: pwsh
         run: |
           flutter create --org com.m7mdov --project-name turbo_share --platforms=windows app
-          rm -rf app/lib app/test app/analysis_options.yaml
-          cp -r lib app/lib
-          cp pubspec.yaml app/pubspec.yaml
+          Remove-Item -Recurse -Force app\lib, app\test -ErrorAction SilentlyContinue
+          Remove-Item -Force app\analysis_options.yaml -ErrorAction SilentlyContinue
+          Copy-Item -Recurse lib app\lib
+          Copy-Item -Recurse assets app\assets
+          Copy-Item -Force pubspec.yaml app\pubspec.yaml
+          python tool\patch_windows.py app
       - name: Build Windows
         working-directory: app
-        shell: bash
+        shell: pwsh
         run: |
           flutter pub get
           flutter build windows --release
-      - name: Zip
+      - name: Add firewall scripts + zip
         shell: pwsh
         run: |
+          $rel = "app\build\windows\x64\runner\Release"
+          Copy-Item platform\windows\TurboShare-Firewall.ps1 $rel
+          Copy-Item platform\windows\TurboShare-Firewall.bat $rel
+          Copy-Item platform\windows\TurboShare-Firewall-Remove.bat $rel
           New-Item -ItemType Directory -Force -Path out | Out-Null
-          Compress-Archive -Path app/build/windows/x64/runner/Release/* -DestinationPath out/TurboShare-windows.zip
+          Compress-Archive -Path "$rel\*" -DestinationPath out\TurboShare-windows.zip
       - uses: actions/upload-artifact@v4
         with:
           name: TurboShare-windows
@@ -83,12 +99,14 @@ jobs:
         with:
           channel: stable
           cache: true
-      - name: Generate Flutter project and add Turbo Share code
+      - name: Create Flutter project + add Turbo Share
         run: |
           flutter create --org com.m7mdov --project-name turbo_share --platforms=linux app
           rm -rf app/lib app/test app/analysis_options.yaml
           cp -r lib app/lib
+          cp -r assets app/assets
           cp pubspec.yaml app/pubspec.yaml
+          python3 tool/patch_linux.py app
       - name: Build Linux
         working-directory: app
         run: |
@@ -113,7 +131,7 @@ jobs:
       - run: ls -la dist || true
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.${{ github.run_number }}
-          name: Turbo Share v1.0.${{ github.run_number }}
+          tag_name: v2.0.${{ github.run_number }}
+          name: Turbo Share v2.0.${{ github.run_number }}
           files: dist/*
           fail_on_unmatched_files: false
