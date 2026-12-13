@@ -10,7 +10,7 @@ import 'ui/widgets.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // Storage (name, history, trusted devices, settings) + network services.
+  // storage + transfer workers + network services
   await AppState.I.init();
   runApp(const TurboShareApp());
 }

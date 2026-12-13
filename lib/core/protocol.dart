@@ -4,10 +4,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
-/// Wire format (both control and data sockets):
-///   frame = [u32 big-endian length][UTF-8 JSON]
-/// Data sockets: a frame {t:'c', f:fileId, i:chunkIndex, o:offset, l:length}
-/// followed by exactly `l` raw bytes of the file.
+/// Control-socket wire format:  frame = [u32 big-endian length][UTF-8 JSON]
 class SocketReader {
   final StreamIterator<Uint8List> _it;
   Uint8List _buf = Uint8List(0);
@@ -37,26 +34,6 @@ class SocketReader {
     return out;
   }
 
-  /// Up to [max] bytes, or null when the connection closed.
-  Future<Uint8List?> readChunk(int max) async {
-    if (!await _fill()) return null;
-    final take = min(max, _buf.length - _off);
-    final c = Uint8List.sublistView(_buf, _off, _off + take);
-    _off += take;
-    return c;
-  }
-
-  /// Reads and drops [n] bytes.
-  Future<void> skip(int n) async {
-    var left = n;
-    while (left > 0) {
-      if (!await _fill()) throw const SocketException('connection closed');
-      final take = min(left, _buf.length - _off);
-      _off += take;
-      left -= take;
-    }
-  }
-
   Future<Map<String, dynamic>> readFrame() async {
     final h = await readExact(4);
     final len = ByteData.sublistView(h).getUint32(0);
@@ -65,12 +42,6 @@ class SocketReader {
     final j = jsonDecode(utf8.decode(body));
     if (j is! Map) throw const SocketException('bad frame');
     return Map<String, dynamic>.from(j);
-  }
-
-  Future<void> cancel() async {
-    try {
-      await _it.cancel();
-    } catch (_) {}
   }
 }
 

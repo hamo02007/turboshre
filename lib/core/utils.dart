@@ -144,7 +144,8 @@ String homeDir() {
   return h ?? Directory.current.path;
 }
 
-/// Local IPv4 addresses, hotspot interfaces first, mobile-data interfaces skipped.
+/// Local IPv4 addresses. Wi-Fi Direct / hotspot interfaces first (fastest
+/// direct links), mobile-data and virtual interfaces skipped.
 Future<List<String>> localIPv4s() async {
   final first = <String>[];
   final rest = <String>[];
@@ -171,13 +172,14 @@ Future<List<String>> localIPv4s() async {
       for (final a in i.addresses) {
         final ip = a.address;
         if (ip.startsWith('169.254.') || ip.startsWith('127.')) continue;
-        final hotspotLike = n.startsWith('ap') ||
+        final direct = n.startsWith('p2p') ||
+            n.startsWith('ap') ||
             n.startsWith('swlan') ||
             n.contains('softap') ||
+            ip.startsWith('192.168.49.') ||
             ip.startsWith('192.168.137.') ||
-            ip.startsWith('192.168.43.') ||
-            ip.startsWith('192.168.49.');
-        if (hotspotLike) {
+            ip.startsWith('192.168.43.');
+        if (direct) {
           first.add(ip);
         } else {
           rest.add(ip);
@@ -185,6 +187,7 @@ Future<List<String>> localIPv4s() async {
       }
     }
   } catch (_) {}
+  first.sort((a, b) => (b.startsWith('192.168.49.') ? 1 : 0) - (a.startsWith('192.168.49.') ? 1 : 0));
   return [...first, ...rest];
 }
 

@@ -11,9 +11,9 @@ import 'prefs.dart';
 import 'session.dart';
 import 'utils.dart';
 
-/// WebShare: a tiny local web server so ANY device with a browser
-/// (iPhone, another PC...) can download the selected files and upload
-/// files to this device — no app needed.
+/// WebShare: a local web server so ANY device with a browser (iPhone,
+/// another PC...) can download the selected files and upload files to this
+/// device — no app needed.
 class WebShareServer extends ChangeNotifier {
   HttpServer? _server;
   int port = 0;
@@ -22,8 +22,10 @@ class WebShareServer extends ChangeNotifier {
   List<OutgoingFile> _files = [];
   final List<String> log = [];
   List<ShareItem> Function()? selection;
+  void Function(String path)? onUploaded;
 
   bool get running => _server != null;
+  int get fileCount => _files.length;
 
   Future<List<String>> urls() async {
     final ips = await localIPv4s();
@@ -46,6 +48,7 @@ class WebShareServer extends ChangeNotifier {
     }
     final s = _server;
     if (s == null) throw 'مش قادر أشغّل سيرفر المتصفح: ${last ?? ''}';
+    s.autoCompress = false;
     s.listen(_handle, onError: (_) {});
     await refresh();
     _log('السيرفر شغال على المنفذ $port');
@@ -65,8 +68,6 @@ class WebShareServer extends ChangeNotifier {
     _files = await expandItems(sel);
     notifyListeners();
   }
-
-  int get fileCount => _files.length;
 
   void _log(String s) {
     log.insert(0, s);
@@ -91,7 +92,7 @@ class WebShareServer extends ChangeNotifier {
       final route = seg.length > 1 ? seg[1] : '';
       if (route == '' && req.method == 'GET') {
         res.headers.contentType = ContentType.html;
-        res.write(_page());
+        res.write(_html);
         await res.close();
         return;
       }
@@ -200,10 +201,6 @@ class WebShareServer extends ChangeNotifier {
     res.write(jsonEncode({'ok': true, 'name': baseName(path)}));
     await res.close();
   }
-
-  void Function(String path)? onUploaded;
-
-  String _page() => _html;
 }
 
 const String _html = r'''<!doctype html>
@@ -221,7 +218,7 @@ h2{font-size:15px;margin:0 0 12px;color:var(--a)}
 .f{display:flex;align-items:center;gap:12px;padding:10px 0;border-bottom:1px solid var(--line)}
 .f:last-child{border-bottom:0}.n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .z{color:var(--s);font-size:12px}
-a.btn,label.btn,button.btn{display:inline-block;background:linear-gradient(90deg,var(--a),var(--b));color:#001018;font-weight:700;border:0;border-radius:12px;padding:9px 14px;text-decoration:none;cursor:pointer;font-size:14px}
+a.btn,label.btn{display:inline-block;background:linear-gradient(90deg,var(--a),var(--b));color:#001018;font-weight:700;border:0;border-radius:12px;padding:9px 14px;text-decoration:none;cursor:pointer;font-size:14px}
 .drop{border:2px dashed var(--line);border-radius:16px;padding:26px;text-align:center;color:var(--s)}
 .drop.on{border-color:var(--a);color:var(--t)}
 .bar{height:6px;background:var(--line);border-radius:6px;overflow:hidden;margin-top:6px}.bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--a),var(--b))}
@@ -242,7 +239,7 @@ l.innerHTML='';for(const f of j.files){const d=document.createElement('div');d.c
 const n=document.createElement('div');n.className='n';n.textContent=f.n;const z=document.createElement('span');z.className='z';z.textContent=fmt(f.s);
 const a=document.createElement('a');a.className='btn';a.href='d/'+f.i;a.textContent='تحميل';d.append(n,z,a);l.append(d)}}catch(e){}}
 function send(file){const row=document.createElement('div');row.className='f';const n=document.createElement('div');n.className='n';
-n.innerHTML='';n.textContent=file.name+' — '+fmt(file.size);const bar=document.createElement('div');bar.className='bar';const i=document.createElement('i');bar.append(i);
+n.textContent=file.name+' — '+fmt(file.size);const bar=document.createElement('div');bar.className='bar';const i=document.createElement('i');bar.append(i);
 const box=document.createElement('div');box.style.flex='1';box.append(n,bar);const st=document.createElement('span');st.className='z';st.textContent='0%';row.append(box,st);
 document.getElementById('q').prepend(row);const x=new XMLHttpRequest();x.open('PUT','u?name='+encodeURIComponent(file.name));
 x.upload.onprogress=e=>{if(e.lengthComputable){const p=Math.round(e.loaded*100/e.total);i.style.width=p+'%';st.textContent=p+'%'}};

@@ -39,8 +39,7 @@ class TrustedScreen extends StatelessWidget {
                     ),
                   ),
                   const SectionTitle('الأجهزة'),
-                  if (list.isEmpty)
-                    const EmptyState(icon: Icons.verified_user_outlined, text: 'مفيش أجهزة موثوقة لسه'),
+                  if (list.isEmpty) const EmptyState(icon: Icons.verified_user_outlined, text: 'مفيش أجهزة موثوقة لسه'),
                   for (final e in list)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 10),
@@ -54,8 +53,7 @@ class TrustedScreen extends StatelessWidget {
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Text(e.value, style: const TextStyle(fontWeight: FontWeight.w700)),
-                                  Text(e.key, textDirection: TextDirection.ltr,
-                                      style: const TextStyle(color: K.sub, fontSize: 11)),
+                                  Text(e.key, textDirection: TextDirection.ltr, style: const TextStyle(color: K.sub, fontSize: 11)),
                                 ],
                               ),
                             ),

@@ -98,11 +98,18 @@ class Native {
   // ---------------------------------------------------------------- wifi
   static Future<void> setMulticast(bool on) async => _safe('multicast', {'on': on});
 
-  /// High-performance Wi-Fi lock during transfers.
+  /// High-performance + low-latency Wi-Fi locks during transfers.
   static Future<void> keepAwake(bool on) async => _safe('keepAwake', {'on': on});
 
-  /// Starts an Android Local-Only Hotspot. Returns {ssid, pass, sec}.
-  /// Throws PlatformException with an Arabic message on failure.
+  static Future<bool> wifiOn() async => (await _safe<bool>('wifiOn')) ?? true;
+
+  /// {freq (MHz), mbps, tx, rx, wifiOn, p2p}
+  static Future<Map<String, dynamic>> linkInfo() async {
+    final r = await _safe<Map<dynamic, dynamic>>('linkInfo');
+    return Map<String, dynamic>.from(r ?? const {});
+  }
+
+  /// Android Local-Only Hotspot. Returns {ssid, pass, sec}. Throws PlatformException.
   static Future<Map<String, dynamic>> startHotspot() async {
     final r = await _call<Map<dynamic, dynamic>>('startHotspot');
     return Map<String, dynamic>.from(r ?? const {});
@@ -110,7 +117,24 @@ class Native {
 
   static Future<void> stopHotspot() async => _safe('stopHotspot');
 
-  /// Sender: join the receiver's hotspot (Android 10+ shows a system prompt).
+  /// TURBO: Wi-Fi Direct group (5 GHz when possible). Returns {ssid, pass, freq}.
+  static Future<Map<String, dynamic>> p2pCreate() async {
+    final r = await _call<Map<dynamic, dynamic>>('p2pCreate');
+    return Map<String, dynamic>.from(r ?? const {});
+  }
+
+  /// Join a Wi-Fi Direct group without any prompt (Android 10+).
+  static Future<bool> p2pJoin(String ssid, String pass) async {
+    try {
+      return (await _call<bool>('p2pJoin', {'ssid': ssid, 'pass': pass})) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> p2pRemove() async => _safe('p2pRemove');
+
+  /// Join a normal hotspot (Android 10+ shows a system prompt).
   static Future<bool> connectWifi(String ssid, String pass, int sec) async {
     return (await _call<bool>('connectWifi', {'ssid': ssid, 'pass': pass, 'sec': sec})) ?? false;
   }

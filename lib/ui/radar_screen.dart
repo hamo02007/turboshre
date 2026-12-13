@@ -5,7 +5,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/app_state.dart';
-import '../core/constants.dart';
 import '../core/models.dart';
 import '../core/native.dart';
 import 'qr_scan_screen.dart';
@@ -15,7 +14,8 @@ import 'webshare_screen.dart';
 import 'widgets.dart';
 
 /// Sender mode: radar of nearby receivers (Wi-Fi / hotspot / Bluetooth),
-/// QR scan, paste code, manual IP.
+/// QR scan, paste code, manual IP. Joins the receiver's TURBO link
+/// (Wi-Fi Direct 5 GHz) automatically when it offers one.
 class RadarScreen extends StatefulWidget {
   const RadarScreen({super.key});
   @override
@@ -80,17 +80,27 @@ class _RadarScreenState extends State<RadarScreen> {
     });
   }
 
-  /// IPs that accept a TCP connection, best first.
-  Future<List<String>> _reach(List<String> ips, int port) async {
-    final ok = <String>[];
+  /// IPs that accept a TCP connection, in the given order.
+  Future<List<String>> _reach(List<String> ips, int port, {int ms = 1500}) async {
+    final ok = <String>{};
     await Future.wait(ips.map((ip) async {
       try {
-        final s = await Socket.connect(ip, port, timeout: const Duration(milliseconds: 1500));
+        final s = await Socket.connect(ip, port, timeout: Duration(milliseconds: ms));
         s.destroy();
         ok.add(ip);
       } catch (_) {}
     }));
     return [for (final ip in ips) if (ok.contains(ip)) ip];
+  }
+
+  Future<List<String>> _waitReach(List<String> ips, int port, int seconds) async {
+    final until = DateTime.now().add(Duration(seconds: seconds));
+    while (DateTime.now().isBefore(until)) {
+      final r = await _reach(ips, port, ms: 1000);
+      if (r.isNotEmpty) return r;
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+    }
+    return const [];
   }
 
   void _go(ConnectInfo ci) {
@@ -103,29 +113,48 @@ class _RadarScreenState extends State<RadarScreen> {
     );
   }
 
-  /// Info from QR / BLE / paste: try direct, else join the receiver's hotspot.
+  void _setBusy(String? v) {
+    if (mounted) setState(() => _busy = v);
+  }
+
+  /// Connection info from QR / BLE / paste. Order of preference:
+  ///  1) TURBO (Wi-Fi Direct, phone ↔ phone directly, 5 GHz)
+  ///  2) same network (router)
+  ///  3) the receiver's normal hotspot
   Future<void> _useInfo(ConnectInfo ci) async {
-    setState(() => _busy = 'بيدوّر على أسرع طريق للجهاز…');
+    final app = AppState.I;
     try {
-      var ips = await _reach(ci.ips, ci.port);
-      if (ips.isEmpty && ci.ssid.isNotEmpty && Platform.isAndroid) {
-        if (mounted) setState(() => _busy = 'بيتصل بنقطة الاتصال "${ci.ssid}"…\nوافق على رسالة النظام لو ظهرت.');
+      var ips = <String>[];
+      final android = Platform.isAndroid;
+      if (ci.link == 'p2p' && ci.ssid.isNotEmpty && android) {
+        _setBusy('⚡ بيعمل اتصال تيربو مباشر (Wi-Fi Direct)…');
+        final ok = await Native.p2pJoin(ci.ssid, ci.pass);
+        if (ok) {
+          app.joinedP2p = true;
+          final p2pIps = ci.ips.where((ip) => ip.startsWith('192.168.49.')).toList();
+          ips = await _waitReach(p2pIps.isEmpty ? ci.ips : p2pIps, ci.port, 15);
+        }
+      }
+      if (ips.isEmpty) {
+        _setBusy('بيدوّر على أسرع طريق للجهاز…');
+        ips = await _reach(ci.ips, ci.port);
+      }
+      if (ips.isEmpty && ci.ssid.isNotEmpty) {
+        if (!android) {
+          throw 'من إعدادات الواي فاي في الكمبيوتر اتصل بالشبكة "${ci.ssid}" (الباسورد: ${ci.pass}) وبعدين جرّب تاني.';
+        }
+        _setBusy('بيتصل بالشبكة "${ci.ssid}"…\nوافق على رسالة النظام لو ظهرت.');
         final ok = await Native.connectWifi(ci.ssid, ci.pass, ci.sec);
         if (!ok) {
           throw 'افتح إعدادات الواي فاي واتصل بالشبكة "${ci.ssid}" بالباسورد "${ci.pass}" وبعدين ارجع.';
         }
-        for (var i = 0; i < 8 && ips.isEmpty; i++) {
-          await Future<void>.delayed(const Duration(milliseconds: 700));
-          ips = await _reach(ci.ips, ci.port);
-        }
+        app.joinedAp = true;
+        ips = await _waitReach(ci.ips, ci.port, 10);
       }
       if (ips.isEmpty) {
-        throw ci.ssid.isNotEmpty
-            ? 'مش قادر أوصل للجهاز. اتصل بالشبكة "${ci.ssid}" (الباسورد: ${ci.pass}) وجرّب تاني.'
-            : 'مش قادر أوصل للجهاز. اتأكد إنكم على نفس الشبكة وإن "استقبال" مفتوح.';
+        throw 'مش قادر أوصل للجهاز. اتأكد إن "استقبال" مفتوح عنده وإنكم على نفس الشبكة.';
       }
-      if (!mounted) return;
-      setState(() => _busy = null);
+      _setBusy(null);
       _go(ConnectInfo(
         id: ci.id,
         name: ci.name,
@@ -135,23 +164,21 @@ class _RadarScreenState extends State<RadarScreen> {
         token: ci.token,
       ));
     } catch (e) {
-      if (!mounted) return;
-      setState(() => _busy = null);
-      snack(context, e is PlatformException ? (e.message ?? 'فشل') : e.toString());
+      _setBusy(null);
+      if (mounted) snack(context, e is PlatformException ? (e.message ?? 'فشل') : e.toString());
     }
   }
 
   Future<void> _viaBle(BlePeer p) async {
-    setState(() => _busy = 'بيتصل بـ ${p.name} عن طريق البلوتوث…');
+    _setBusy('بيتصل بـ ${p.name} عن طريق البلوتوث…');
     try {
       final raw = await Native.blePair(p.id);
       final ci = ConnectInfo.parse(raw);
       if (ci == null) throw 'بيانات اتصال غير صالحة';
       await _useInfo(ci);
     } catch (e) {
-      if (!mounted) return;
-      setState(() => _busy = null);
-      snack(context, e is PlatformException ? (e.message ?? 'فشل') : e.toString());
+      _setBusy(null);
+      if (mounted) snack(context, e is PlatformException ? (e.message ?? 'فشل') : e.toString());
       if (Platform.isAndroid) _startBle();
     }
   }
@@ -185,16 +212,13 @@ class _RadarScreenState extends State<RadarScreen> {
 
   IconData _osIcon(String os) => (os == 'android' || os == 'ios') ? Icons.phone_android_rounded : Icons.computer_rounded;
 
+  ConnectInfo _peerInfo(Peer p) =>
+      ConnectInfo(id: p.id, name: p.name, ips: p.ips.toList(), port: p.port, tlsPort: p.tlsPort);
+
   @override
   Widget build(BuildContext context) {
     final radarPeers = <RadarPeer>[
-      for (final p in _peers)
-        RadarPeer(
-          id: p.id,
-          label: p.name,
-          icon: _osIcon(p.os),
-          onTap: () => _go(ConnectInfo(id: p.id, name: p.name, ips: p.ips.toList(), port: p.port, tlsPort: p.tlsPort)),
-        ),
+      for (final p in _peers) RadarPeer(id: p.id, label: p.name, icon: _osIcon(p.os), onTap: () => _go(_peerInfo(p))),
       for (final b in _ble.values)
         RadarPeer(id: b.id, label: b.name, icon: Icons.bluetooth_rounded, onTap: () => _viaBle(b)),
     ];
@@ -228,13 +252,16 @@ class _RadarScreenState extends State<RadarScreen> {
                         : 'اضغط على الجهاز اللي عايز تبعتله',
                     align: TextAlign.center,
                   ),
-                  const SizedBox(height: 14),
+                  if (Platform.isAndroid)
+                    const Hint(
+                      '⚡ لأقصى سرعة بين موبايلين: شغّل "وضع التيربو" عند المستقبل وامسح الكود أو اختاره بالبلوتوث.',
+                      align: TextAlign.center,
+                    ),
+                  const SizedBox(height: 10),
                   Row(
                     children: [
                       if (Platform.isAndroid) ...[
-                        Expanded(
-                          child: _Action(icon: Icons.qr_code_scanner_rounded, label: 'مسح QR', onTap: _scanQr),
-                        ),
+                        Expanded(child: _Action(icon: Icons.qr_code_scanner_rounded, label: 'مسح QR', onTap: _scanQr)),
                         const SizedBox(width: 10),
                       ],
                       Expanded(child: _Action(icon: Icons.keyboard_rounded, label: 'IP / كود', onTap: _manual)),
@@ -243,8 +270,8 @@ class _RadarScreenState extends State<RadarScreen> {
                         child: _Action(
                           icon: Icons.language_rounded,
                           label: 'المتصفح',
-                          onTap: () => Navigator.of(context)
-                              .push(MaterialPageRoute(builder: (_) => const WebShareScreen())),
+                          onTap: () =>
+                              Navigator.of(context).push(MaterialPageRoute(builder: (_) => const WebShareScreen())),
                         ),
                       ),
                     ],
@@ -260,13 +287,7 @@ class _RadarScreenState extends State<RadarScreen> {
                         icon: _osIcon(p.os),
                         subtitle: p.ips.join(' • '),
                         trusted: AppState.I.isTrusted(p.id),
-                        onTap: () => _go(ConnectInfo(
-                          id: p.id,
-                          name: p.name,
-                          ips: p.ips.toList(),
-                          port: p.port,
-                          tlsPort: p.tlsPort,
-                        )),
+                        onTap: () => _go(_peerInfo(p)),
                       ),
                     ),
                   if (Platform.isAndroid) ...[
@@ -304,8 +325,6 @@ class _RadarScreenState extends State<RadarScreen> {
                       ),
                     if (_bleErr != null) Hint(_bleErr!),
                   ],
-                  const SizedBox(height: 8),
-                  Hint('المنافذ: $kPort (نقل) • $kDiscoveryPort (بحث)'),
                 ],
               ),
             ),

@@ -39,6 +39,9 @@ import android.net.NetworkRequest
 import android.net.Uri
 import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSpecifier
+import android.net.wifi.p2p.WifiP2pConfig
+import android.net.wifi.p2p.WifiP2pGroup
+import android.net.wifi.p2p.WifiP2pManager
 import android.os.Build
 import android.os.Environment
 import android.os.Handler
@@ -55,6 +58,7 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.security.SecureRandom
 import java.util.UUID
 import java.util.concurrent.Executors
 
@@ -72,8 +76,13 @@ class MainActivity : FlutterActivity() {
     private var permResult: MethodChannel.Result? = null
 
     private var multicastLock: WifiManager.MulticastLock? = null
-    private var wifiLock: WifiManager.WifiLock? = null
+    private var wifiLockHp: WifiManager.WifiLock? = null
+    private var wifiLockLl: WifiManager.WifiLock? = null
     private var hotspot: WifiManager.LocalOnlyHotspotReservation? = null
+
+    private var p2p: WifiP2pManager? = null
+    private var p2pCh: WifiP2pManager.Channel? = null
+    private var p2pOwner = false
 
     private var gattServer: BluetoothGattServer? = null
     private var advertiser: BluetoothLeAdvertiser? = null
@@ -108,6 +117,7 @@ class MainActivity : FlutterActivity() {
         try { stopBeacon() } catch (e: Exception) {}
         try { stopScan() } catch (e: Exception) {}
         try { stopHotspot() } catch (e: Exception) {}
+        try { p2pRemove() } catch (e: Exception) {}
         try { releaseWifi() } catch (e: Exception) {}
         try { setMulticast(false) } catch (e: Exception) {}
         try { keepAwake(false) } catch (e: Exception) {}
@@ -187,8 +197,13 @@ class MainActivity : FlutterActivity() {
                 "fgStop" -> { fgStop(); result.success(null) }
                 "multicast" -> { setMulticast(call.argument<Boolean>("on") == true); result.success(null) }
                 "keepAwake" -> { keepAwake(call.argument<Boolean>("on") == true); result.success(null) }
+                "wifiOn" -> result.success(wifiManager().isWifiEnabled)
+                "linkInfo" -> result.success(linkInfo())
                 "startHotspot" -> startHotspot(result)
                 "stopHotspot" -> { stopHotspot(); result.success(null) }
+                "p2pCreate" -> p2pCreate(result)
+                "p2pJoin" -> p2pJoin(call.argument<String>("ssid") ?: "", call.argument<String>("pass") ?: "", result)
+                "p2pRemove" -> { p2pRemove(); result.success(null) }
                 "btEnabled" -> result.success(adapter()?.isEnabled == true)
                 "enableBt" -> { enableBt(); result.success(null) }
                 "startBeacon" -> startBeacon(
@@ -502,21 +517,151 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    /** Keeps the Wi-Fi radio in full-power mode (no power-save naps) during transfers. */
     @Suppress("DEPRECATION")
     private fun keepAwake(on: Boolean) {
         if (on) {
-            if (wifiLock == null) {
-                val mode = if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-                           else WifiManager.WIFI_MODE_FULL_HIGH_PERF
-                val lock = wifiManager().createWifiLock(mode, "turbo_share:transfer")
-                lock.setReferenceCounted(false)
-                lock.acquire()
-                wifiLock = lock
+            if (wifiLockHp == null) {
+                val l = wifiManager().createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "turbo_share:hp")
+                l.setReferenceCounted(false)
+                l.acquire()
+                wifiLockHp = l
+            }
+            if (wifiLockLl == null && Build.VERSION.SDK_INT >= 29) {
+                val l = wifiManager().createWifiLock(WifiManager.WIFI_MODE_FULL_LOW_LATENCY, "turbo_share:ll")
+                l.setReferenceCounted(false)
+                l.acquire()
+                wifiLockLl = l
             }
         } else {
-            try { wifiLock?.release() } catch (e: Exception) {}
-            wifiLock = null
+            try { wifiLockHp?.release() } catch (e: Exception) {}
+            try { wifiLockLl?.release() } catch (e: Exception) {}
+            wifiLockHp = null
+            wifiLockLl = null
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun linkInfo(): Map<String, Any?> {
+        val m = HashMap<String, Any?>()
+        try {
+            val info = wifiManager().connectionInfo
+            m["freq"] = info?.frequency ?: 0
+            m["mbps"] = info?.linkSpeed ?: 0
+            if (Build.VERSION.SDK_INT >= 29) {
+                m["tx"] = info?.txLinkSpeedMbps ?: 0
+                m["rx"] = info?.rxLinkSpeedMbps ?: 0
+            }
+        } catch (e: Exception) {}
+        m["wifiOn"] = try { wifiManager().isWifiEnabled } catch (e: Exception) { false }
+        m["p2p"] = p2pOwner
+        return m
+    }
+
+    // ------------------------------------------------------------ TURBO: Wi-Fi Direct (5 GHz)
+    private fun p2pInit(): Boolean {
+        if (p2p == null) {
+            val m = getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager ?: return false
+            p2p = m
+            p2pCh = m.initialize(this, mainLooper, null)
+        }
+        return p2pCh != null
+    }
+
+    private fun rand(n: Int, chars: String): String {
+        val r = SecureRandom()
+        val sb = StringBuilder()
+        repeat(n) { sb.append(chars[r.nextInt(chars.length)]) }
+        return sb.toString()
+    }
+
+    private fun p2pReason(code: Int): String = when (code) {
+        WifiP2pManager.P2P_UNSUPPORTED -> "الجهاز ده مش بيدعم Wi-Fi Direct"
+        WifiP2pManager.BUSY -> "الواي فاي مشغول دلوقتي — اقفل نقطة الاتصال العادية وجرّب تاني"
+        else -> "فشل تشغيل وضع التيربو (كود $code)"
+    }
+
+    /** Creates a Wi-Fi Direct group (we are the group owner, IP 192.168.49.1). */
+    private fun p2pCreate(result: MethodChannel.Result) {
+        if (!p2pInit()) { result.error("P2P", "الجهاز ده مش بيدعم Wi-Fi Direct", null); return }
+        if (!wifiManager().isWifiEnabled) { result.error("P2P", "شغّل الواي فاي الأول (مش لازم تتصل بشبكة)", null); return }
+        val m = p2p!!
+        val ch = p2pCh!!
+        var replied = false
+        fun fail(msg: String) { if (!replied) { replied = true; result.error("P2P", msg, null) } }
+        fun ok(g: WifiP2pGroup) {
+            if (replied) return
+            replied = true
+            p2pOwner = true
+            val freq = if (Build.VERSION.SDK_INT >= 29) g.frequency else 0
+            result.success(mapOf("ssid" to (g.networkName ?: ""), "pass" to (g.passphrase ?: ""), "freq" to freq))
+        }
+        fun readGroup(tries: Int) {
+            m.requestGroupInfo(ch) { g ->
+                if (g != null && g.isGroupOwner && !g.networkName.isNullOrEmpty()) ok(g)
+                else if (tries > 0) ui.postDelayed({ readGroup(tries - 1) }, 400)
+                else fail("وضع التيربو اشتغل بس مقدرتش أقرا بيانات الشبكة — جرّب تاني")
+            }
+        }
+        fun create(bands: List<Int>) {
+            val listener = object : WifiP2pManager.ActionListener {
+                override fun onSuccess() { ui.postDelayed({ readGroup(15) }, 300) }
+                override fun onFailure(reason: Int) {
+                    if (bands.size > 1) create(bands.drop(1)) else fail(p2pReason(reason))
+                }
+            }
+            if (Build.VERSION.SDK_INT >= 29 && bands.isNotEmpty() && bands[0] >= 0) {
+                val cfg = p2pConfig(
+                    "DIRECT-TS-" + rand(4, "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"),
+                    rand(12, "abcdefghijkmnpqrstuvwxyz23456789"),
+                    bands[0]
+                )
+                m.createGroup(ch, cfg, listener)
+            } else {
+                m.createGroup(ch, listener)
+            }
+        }
+        // 5 GHz first (fastest), then automatic, then the legacy API.
+        val bands = if (Build.VERSION.SDK_INT >= 29)
+            listOf(WifiP2pConfig.GROUP_OWNER_BAND_5GHZ, WifiP2pConfig.GROUP_OWNER_BAND_AUTO, -1)
+        else listOf(-1)
+        m.removeGroup(ch, object : WifiP2pManager.ActionListener {
+            override fun onSuccess() { ui.postDelayed({ create(bands) }, 300) }
+            override fun onFailure(reason: Int) { create(bands) }
+        })
+        ui.postDelayed({ fail("انتهت مهلة تشغيل وضع التيربو") }, 25000)
+    }
+
+    @TargetApi(29)
+    private fun p2pConfig(name: String, pass: String, band: Int): WifiP2pConfig =
+        WifiP2pConfig.Builder()
+            .setNetworkName(name)
+            .setPassphrase(pass)
+            .setGroupOperatingBand(band)
+            .build()
+
+    /** Joins a Wi-Fi Direct group with its name + passphrase (no prompt, Android 10+). */
+    private fun p2pJoin(ssid: String, pass: String, result: MethodChannel.Result) {
+        if (Build.VERSION.SDK_INT < 29 || ssid.isEmpty()) { result.success(false); return }
+        if (!p2pInit()) { result.success(false); return }
+        if (!wifiManager().isWifiEnabled) { result.success(false); return }
+        val m = p2p!!
+        val ch = p2pCh!!
+        var replied = false
+        val cfg = p2pConfig(ssid, pass, WifiP2pConfig.GROUP_OWNER_BAND_AUTO)
+        m.connect(ch, cfg, object : WifiP2pManager.ActionListener {
+            override fun onSuccess() { if (!replied) { replied = true; result.success(true) } }
+            override fun onFailure(reason: Int) { if (!replied) { replied = true; result.success(false) } }
+        })
+        ui.postDelayed({ if (!replied) { replied = true; result.success(false) } }, 15000)
+    }
+
+    private fun p2pRemove() {
+        p2pOwner = false
+        val m = p2p ?: return
+        val ch = p2pCh ?: return
+        try { m.cancelConnect(ch, null) } catch (e: Exception) {}
+        try { m.removeGroup(ch, null) } catch (e: Exception) {}
     }
 
     // ------------------------------------------------------------ hotspot (receiver)
@@ -549,11 +694,7 @@ class MainActivity : FlutterActivity() {
         } catch (e: Exception) {
             if (!replied) {
                 replied = true
-                result.error(
-                    "HOTSPOT",
-                    "تعذّر تشغيل نقطة الاتصال: ${e.message ?: ""}\nاتأكد إن الصلاحيات متاحة وإن نقطة الاتصال العادية مقفولة.",
-                    null
-                )
+                result.error("HOTSPOT", "تعذّر تشغيل نقطة الاتصال: ${e.message ?: ""}", null)
             }
         }
     }
@@ -562,7 +703,7 @@ class MainActivity : FlutterActivity() {
         1 -> "مفيش قناة واي فاي متاحة. جرّب تاني."
         3 -> "اقفل نقطة الاتصال العادية (Hotspot) من الإعدادات وجرّب تاني."
         4 -> "الجهاز ده مانع إنشاء نقطة اتصال."
-        else -> "فشل تشغيل نقطة الاتصال. اتأكد إن الواي فاي مفتوح (والموقع على أندرويد 12 وأقدم)."
+        else -> "فشل تشغيل نقطة الاتصال. اتأكد إن الواي فاي مفتوح."
     }
 
     @Suppress("DEPRECATION")
@@ -601,7 +742,6 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    /** Receiver: advertise + GATT server holding the connection info. */
     private fun startBeacon(payload: String, name: String, result: MethodChannel.Result) {
         val bm = btManager()
         val ad = bm?.adapter
@@ -678,7 +818,6 @@ class MainActivity : FlutterActivity() {
         gattServer = null
     }
 
-    /** Sender: scan for receivers. */
     private fun startScan() {
         val ad = adapter()
         if (ad == null || !ad.isEnabled) {
@@ -720,7 +859,6 @@ class MainActivity : FlutterActivity() {
         try { adapter()?.bluetoothLeScanner?.stopScan(cb) } catch (e: Exception) {}
     }
 
-    /** Sender: connect over BLE GATT and read the receiver's connection info. */
     private fun blePair(address: String, result: MethodChannel.Result) {
         val ad = adapter()
         if (ad == null || !ad.isEnabled) { result.error("BT_OFF", "البلوتوث مقفول", null); return }
@@ -791,7 +929,7 @@ class MainActivity : FlutterActivity() {
         ui.postDelayed({ finish(null, "انتهت مهلة الاتصال بالبلوتوث") }, 20000)
     }
 
-    // ------------------------------------------------------------ join hotspot (sender)
+    // ------------------------------------------------------------ join normal hotspot (sender)
     private fun connectWifi(ssid: String, pass: String, sec: Int, result: MethodChannel.Result) {
         if (Build.VERSION.SDK_INT < 29) {
             try { startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)) } catch (e: Exception) {}

@@ -13,8 +13,8 @@ import android.os.IBinder
 import android.os.PowerManager
 
 /**
- * Foreground service (type dataSync) that keeps big transfers running
- * when the screen is off or the app is in the background.
+ * Foreground service (type dataSync) that keeps big transfers running at
+ * full speed when the screen is off or the app is in the background.
  */
 class TransferService : Service() {
     companion object {

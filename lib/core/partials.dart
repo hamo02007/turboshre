@@ -29,17 +29,10 @@ class Partials {
 
   static String key(String peerId, String name, int size) => '$peerId|$name|$size';
 
-  /// Returns the part-file path, or null.
-  static String? partPath(String key) {
-    final e = _m[key];
-    if (e == null) return null;
-    return e['p']?.toString();
-  }
+  static String? partPath(String key) => _m[key]?['p']?.toString();
 
   static List<int> chunks(String key) {
-    final e = _m[key];
-    if (e == null) return const [];
-    final l = e['c'];
+    final l = _m[key]?['c'];
     if (l is! List) return const [];
     return l.whereType<num>().map((e) => e.toInt()).toList();
   }
@@ -55,7 +48,7 @@ class Partials {
 
   static void _schedule() {
     _t?.cancel();
-    _t = Timer(const Duration(milliseconds: 800), _save);
+    _t = Timer(const Duration(milliseconds: 1500), _save);
   }
 
   static Future<void> _save() async {

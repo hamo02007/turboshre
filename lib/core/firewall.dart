@@ -19,7 +19,10 @@ class Firewall {
   static Future<bool> _exists(String name) async {
     try {
       final r = await Process.run('netsh', ['advfirewall', 'firewall', 'show', 'rule', 'name=$name']);
-      return r.exitCode == 0;
+      if (r.exitCode != 0) return false;
+      // the TCP rule must include the new data ports
+      if (name == 'TurboShare-TCP-In') return r.stdout.toString().contains('$kDataPort');
+      return true;
     } catch (_) {
       return false;
     }
@@ -31,9 +34,10 @@ class Firewall {
     return await _exists('TurboShare-TCP-In') && await _exists('TurboShare-UDP-In');
   }
 
-  /// PowerShell script (same as platform/windows/TurboShare-Firewall.ps1).
+  /// PowerShell script (same as TurboShare-Firewall.ps1).
   static String script(String exe) {
     final e = exe.replaceAll("'", "''");
+    final ports = "'$kPort','$kDataPort','$kTlsPort','$kDataTlsPort','$kWebPort-${kWebPort + 9}'";
     return '''
 \$ErrorActionPreference = 'SilentlyContinue'
 \$exe = '$e'
@@ -42,7 +46,7 @@ if (Test-Path \$exe) {
   New-NetFirewallRule -DisplayName 'TurboShare-App-In'  -Direction Inbound  -Program \$exe -Action Allow -Profile Any | Out-Null
   New-NetFirewallRule -DisplayName 'TurboShare-App-Out' -Direction Outbound -Program \$exe -Action Allow -Profile Any | Out-Null
 }
-New-NetFirewallRule -DisplayName 'TurboShare-TCP-In'  -Direction Inbound  -Protocol TCP -LocalPort '$kPort','$kTlsPort','$kWebPort-${kWebPort + 9}' -Action Allow -Profile Any | Out-Null
+New-NetFirewallRule -DisplayName 'TurboShare-TCP-In'  -Direction Inbound  -Protocol TCP -LocalPort $ports -Action Allow -Profile Any | Out-Null
 New-NetFirewallRule -DisplayName 'TurboShare-UDP-In'  -Direction Inbound  -Protocol UDP -LocalPort '$kDiscoveryPort' -Action Allow -Profile Any | Out-Null
 New-NetFirewallRule -DisplayName 'TurboShare-UDP-Out' -Direction Outbound -Protocol UDP -RemotePort '$kDiscoveryPort' -Action Allow -Profile Any | Out-Null
 Enable-NetFirewallRule -Group '@FirewallAPI.dll,-32752'
@@ -54,7 +58,6 @@ Enable-NetFirewallRule -Group '@FirewallAPI.dll,-32752'
     if (!supported) return true;
     final exe = Platform.resolvedExecutable;
     final ps1 = File('${Directory.systemTemp.path}\\turboshare_firewall.ps1');
-    // UTF-8 with BOM so Windows PowerShell 5 reads it correctly.
     await ps1.writeAsBytes([0xEF, 0xBB, 0xBF, ...utf8.encode(script(exe))]);
     final p = ps1.path.replaceAll("'", "''");
     final cmd = "Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -WindowStyle Hidden "

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
+import 'data_engine.dart';
 import 'discovery.dart';
 import 'firewall.dart';
 import 'models.dart';
@@ -15,7 +16,8 @@ import 'session.dart';
 import 'utils.dart';
 import 'webshare.dart';
 
-/// Global app state: settings, selection, sessions, history, trusted devices.
+/// Global app state: settings, selection, sessions, history, trusted devices,
+/// and the direct links (Wi-Fi Direct turbo group / hotspot).
 class AppState extends ChangeNotifier {
   AppState._();
   static final AppState I = AppState._();
@@ -35,13 +37,19 @@ class AppState extends ChangeNotifier {
   bool _fgOn = false;
   Timer? _histSave;
 
-  /// UI hooks (set by main.dart).
+  // direct links
+  Map<String, dynamic>? turbo; // hosted Wi-Fi Direct group {ssid, pass, freq}
+  Map<String, dynamic>? hotspot; // hosted local-only hotspot {ssid, pass, sec}
+  bool joinedP2p = false;
+  bool joinedAp = false;
+
   void Function(Session s)? openRoom;
   Future<AskResult> Function(Map<String, dynamic> hello)? askConnection;
   void Function(String msg)? toast;
 
   String get deviceName => Cfg.name;
   String get receiveDir => Cfg.receiveDir;
+  String? get engineError => DataEngine.I.error ?? server.error;
 
   Future<void> init() async {
     await Store.init();
@@ -60,6 +68,9 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
     await Partials.load(Cfg.receiveDir);
     history = Store.loadHistory();
+
+    // high-speed transfer workers (one per CPU core)
+    await DataEngine.I.start();
 
     server.findSession = (sid) {
       for (final s in sessions) {
@@ -119,6 +130,7 @@ class AppState extends ChangeNotifier {
   Future<void> leaveReceive() async {
     if (_receiveScreens > 0) _receiveScreens--;
     await _updateVisibility();
+    _releaseLinksIfIdle();
   }
 
   Future<void> _updateVisibility() async {
@@ -128,6 +140,51 @@ class AppState extends ChangeNotifier {
       await discovery.startAnnounce();
     } else {
       discovery.stopAnnounce();
+    }
+  }
+
+  // ---------------------------------------------------------------- direct links
+  Future<Map<String, dynamic>> startTurbo() async {
+    if (hotspot != null) await stopHotspot();
+    final r = await Native.p2pCreate();
+    turbo = r;
+    notifyListeners();
+    return r;
+  }
+
+  Future<void> stopTurbo() async {
+    turbo = null;
+    await Native.p2pRemove();
+    notifyListeners();
+  }
+
+  Future<Map<String, dynamic>> startHotspot() async {
+    if (turbo != null) await stopTurbo();
+    final r = await Native.startHotspot();
+    hotspot = r;
+    notifyListeners();
+    return r;
+  }
+
+  Future<void> stopHotspot() async {
+    hotspot = null;
+    await Native.stopHotspot();
+    notifyListeners();
+  }
+
+  void _releaseLinksIfIdle() {
+    if (openSessions.isNotEmpty) return;
+    if (_receiveScreens == 0) {
+      if (turbo != null) stopTurbo();
+      if (hotspot != null) stopHotspot();
+    }
+    if (joinedP2p) {
+      joinedP2p = false;
+      Native.p2pRemove();
+    }
+    if (joinedAp) {
+      joinedAp = false;
+      Native.releaseWifi();
     }
   }
 
@@ -270,11 +327,11 @@ class AppState extends ChangeNotifier {
     final n = openSessions.length;
     if (n != _openCount) {
       _openCount = n;
+      if (n == 0) _releaseLinksIfIdle();
       notifyListeners();
     }
   }
 
-  /// Connects to a receiver, sends the current selection, opens the room.
   Session connectTo(ConnectInfo ci, {bool sendSelection = true}) {
     final s = Session.connect(
       name: ci.name,

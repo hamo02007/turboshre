@@ -178,8 +178,8 @@ class _HistoryList extends StatelessWidget {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(e.name, maxLines: 1, overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(fontWeight: FontWeight.w600)),
+                              Text(e.name,
+                                  maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
                               const SizedBox(height: 2),
                               Text(
                                 '${fmtSize(e.size)} • ${incoming ? 'من' : 'إلى'} ${e.peer} • ${fmtDate(e.time)}',

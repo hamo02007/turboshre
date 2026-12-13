@@ -131,10 +131,7 @@ class _WebShareScreenState extends State<WebShareScreen> {
                   child: Row(
                     children: [
                       const Expanded(child: Text('السماح للمتصفح إنه يبعتلي ملفات')),
-                      Switch(
-                        value: web.allowUpload,
-                        onChanged: (v) => setState(() => web.allowUpload = v),
-                      ),
+                      Switch(value: web.allowUpload, onChanged: (v) => setState(() => web.allowUpload = v)),
                     ],
                   ),
                 ),

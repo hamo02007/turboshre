@@ -13,7 +13,6 @@ runner = app / "windows" / "runner"
 def warn(msg):
     print("[warn]", msg)
 
-# ---- main.cpp: single instance + title + default size
 p = runner / "main.cpp"
 s = p.read_text(encoding="utf-8")
 single = r'''
@@ -41,10 +40,8 @@ s = s2
 s2 = re.sub(r"Win32Window::Size size\(\s*\d+\s*,\s*\d+\s*\)", "Win32Window::Size size(1100, 760)", s)
 if s2 == s:
     warn("window size not changed")
-s = s2
-p.write_text(s, encoding="utf-8")
+p.write_text(s2, encoding="utf-8")
 
-# ---- flutter_window.cpp: minimum window size
 p = runner / "flutter_window.cpp"
 s = p.read_text(encoding="utf-8")
 minsize = '''
@@ -64,7 +61,6 @@ if idx >= 0 and "WM_GETMINMAXINFO" not in s:
 else:
     warn("flutter_window.cpp switch not found")
 
-# ---- Runner.rc: names
 p = runner / "Runner.rc"
 if p.exists():
     s = p.read_text(encoding="utf-8", errors="ignore")
@@ -72,7 +68,6 @@ if p.exists():
     p.write_text(s, encoding="utf-8")
     print("[ok] Runner.rc")
 
-# ---- icon
 ico = root / "platform" / "windows" / "app_icon.ico"
 dst = runner / "resources" / "app_icon.ico"
 if ico.exists():

@@ -30,8 +30,7 @@ class _HomeShellState extends State<HomeShell> {
     final pages = [const HomePage(), const HistoryScreen()];
     return LayoutBuilder(
       builder: (context, c) {
-        final wide = c.maxWidth >= 840;
-        if (wide) {
+        if (c.maxWidth >= 840) {
           return Scaffold(
             body: Row(
               children: [
@@ -96,8 +95,7 @@ class _HomeShellState extends State<HomeShell> {
 class HomePage extends StatelessWidget {
   const HomePage({super.key});
 
-  void _push(BuildContext context, Widget w) =>
-      Navigator.of(context).push(MaterialPageRoute(builder: (_) => w));
+  void _push(BuildContext context, Widget w) => Navigator.of(context).push(MaterialPageRoute(builder: (_) => w));
 
   Future<void> _rename(BuildContext context) async {
     final v = await promptText(context, title: 'اسم الجهاز', initial: Cfg.name, maxLength: 30);
@@ -205,7 +203,7 @@ class HomePage extends StatelessWidget {
                               const Icon(Icons.shield_outlined, color: K.warn),
                               const SizedBox(width: 12),
                               const Expanded(
-                                child: Text('الجدار الناري في ويندوز ممكن يمنع الاستقبال. اسمح للتطبيق مرة واحدة.',
+                                child: Text('الجدار الناري في ويندوز ممكن يمنع النقل. اسمح للتطبيق مرة واحدة.',
                                     style: TextStyle(height: 1.5)),
                               ),
                               FilledButton(
@@ -221,11 +219,11 @@ class HomePage extends StatelessWidget {
                           ),
                         ),
                       ],
-                      if (st.server.error != null) ...[
+                      if (st.engineError != null) ...[
                         const SizedBox(height: 12),
                         Panel(
                           border: const Color(0x55EF4444),
-                          child: Text(st.server.error!, style: const TextStyle(color: K.danger)),
+                          child: Text(st.engineError!, style: const TextStyle(color: K.danger)),
                         ),
                       ],
                       const SizedBox(height: 18),
@@ -358,9 +356,7 @@ class _Hero extends StatelessWidget {
           color: filled ? null : K.card,
           borderRadius: BorderRadius.circular(28),
           border: filled ? null : Border.all(color: K.line),
-          boxShadow: filled
-              ? const [BoxShadow(color: Color(0x4400E5FF), blurRadius: 30, offset: Offset(0, 10))]
-              : null,
+          boxShadow: filled ? const [BoxShadow(color: Color(0x4400E5FF), blurRadius: 30, offset: Offset(0, 10))] : null,
         ),
         child: Material(
           color: Colors.transparent,
@@ -384,9 +380,7 @@ class _Hero extends StatelessWidget {
                   const Spacer(),
                   Text(label, style: TextStyle(color: fg, fontSize: 22, fontWeight: FontWeight.w900)),
                   const SizedBox(height: 2),
-                  Text(sub,
-                      maxLines: 2,
-                      style: TextStyle(color: filled ? const Color(0xCC001018) : K.sub, fontSize: 12)),
+                  Text(sub, maxLines: 2, style: TextStyle(color: filled ? const Color(0xCC001018) : K.sub, fontSize: 12)),
                 ],
               ),
             ),

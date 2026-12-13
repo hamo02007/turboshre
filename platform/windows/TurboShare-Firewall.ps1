@@ -2,10 +2,10 @@
 #  Turbo Share - Windows Defender Firewall rules
 #  Run as Administrator (TurboShare-Firewall.bat does it for you).
 #  Allows on Private AND Public networks:
-#    TCP 48620 (transfer) / 48623 (encrypted) / 48630-48639 (WebShare)
-#    UDP 48621 (auto-discovery, in + out)
+#    TCP 48620 (control) / 48622 (high-speed data) / 48623-48624 (encrypted)
+#    TCP 48630-48639 (WebShare)   UDP 48621 (auto-discovery, in + out)
 #    turbo_share.exe itself (in + out)
-#  + enables the built-in "Network Discovery" group (mDNS / SSDP).
+#  + enables the built-in "Network Discovery" group.
 # ============================================================
 param([string]$ExePath = "")
 
@@ -23,17 +23,13 @@ if (Test-Path $ExePath) {
   Write-Host "[!] turbo_share.exe not found next to this script - only port rules will be added."
 }
 
-New-NetFirewallRule -DisplayName 'TurboShare-TCP-In'  -Direction Inbound  -Protocol TCP -LocalPort '48620','48623','48630-48639' -Action Allow -Profile Any | Out-Null
+New-NetFirewallRule -DisplayName 'TurboShare-TCP-In'  -Direction Inbound  -Protocol TCP -LocalPort '48620','48622','48623','48624','48630-48639' -Action Allow -Profile Any | Out-Null
 New-NetFirewallRule -DisplayName 'TurboShare-UDP-In'  -Direction Inbound  -Protocol UDP -LocalPort '48621' -Action Allow -Profile Any | Out-Null
 New-NetFirewallRule -DisplayName 'TurboShare-UDP-Out' -Direction Outbound -Protocol UDP -RemotePort '48621' -Action Allow -Profile Any | Out-Null
-Write-Host "[ok] Port rules (TCP 48620, 48623, 48630-48639 / UDP 48621)"
+Write-Host "[ok] Port rules (TCP 48620, 48622-48624, 48630-48639 / UDP 48621)"
 
-# Network Discovery group (language independent id)
 Enable-NetFirewallRule -Group '@FirewallAPI.dll,-32752'
 Write-Host "[ok] Network Discovery enabled"
-
-# Optional: mark the current network as Private (uncomment if needed)
-# Get-NetConnectionProfile | Set-NetConnectionProfile -NetworkCategory Private
 
 Write-Host ""
 Write-Host "Done. Turbo Share is allowed through Windows Firewall."

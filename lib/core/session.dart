@@ -2,12 +2,12 @@ import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
 import 'dart:math';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 import 'constants.dart';
+import 'data_engine.dart';
 import 'hashing.dart';
 import 'models.dart';
 import 'native.dart';
@@ -20,17 +20,17 @@ import 'utils.dart';
 /*
  * A Session is a live, two-way "transfer room" between two devices.
  *
- *  - 1 control socket (JSON frames): hello / welcome / offer / accept / ok /
- *    hash / verify / cancel / clip / sync_req / sync_need / ping / bye
- *  - N data sockets (default 4) working in parallel. Every file is split
- *    into 4 MB chunks; each socket takes the next chunk from the queue, so
- *    big files travel over all sockets at once (parallel chunking) and many
- *    small files go side by side.
- *  - Either side can send files at any time ("send more").
- *  - Resume: the receiver keeps track of finished chunks (also on disk), so
- *    after a short disconnect the client reconnects automatically and only
- *    the missing chunks are sent again.
- *  - SHA-256 verification after each file (optional).
+ *  - 1 control socket (JSON frames, UI isolate): hello / welcome / offer /
+ *    accept / ok / hash / verify / cancel / clip / sync_req / sync_need / ping / bye
+ *  - N data connections per direction (default 4), run by the DataEngine
+ *    worker isolates. Files are split in 4 MB chunks; each connection pulls
+ *    the next chunk, so big files use all connections at once.
+ *  - Either side can send at any time ("send more"); each side opens its own
+ *    data connections to the other side when it has something to send.
+ *  - Resume: the receiver tracks finished chunks (also on disk); after a
+ *    disconnect the client reconnects and only missing chunks are sent.
+ *  - SHA-256 verification runs AFTER the transfer (never competes with it
+ *    for the disk), small files right away.
  */
 
 enum SState { connecting, waiting, active, reconnecting, closed, rejected, failed }
@@ -38,17 +38,6 @@ enum SState { connecting, waiting, active, reconnecting, closed, rejected, faile
 enum FState { waiting, queued, running, done, failed, cancelled }
 
 enum VState { none, pending, ok, mismatch }
-
-class _Lock {
-  Future<void> _last = Future<void>.value();
-
-  Future<T> run<T>(Future<T> Function() f) {
-    final prev = _last;
-    final c = Completer<void>();
-    _last = c.future;
-    return prev.then((_) => f()).whenComplete(() => c.complete());
-  }
-}
 
 class TItem {
   final String id;
@@ -68,17 +57,15 @@ class TItem {
 
   bool offered = false;
   bool hashSent = false;
-  bool finishing = false;
   bool expectHash = false;
+  bool finishing = false;
   String? ownHash;
   String? remoteHash;
 
   // incoming only
-  RandomAccessFile? raf;
   String? partPath;
   String? destPath;
   final Set<int> doneChunks = <int>{};
-  final _Lock lock = _Lock();
 
   TItem({
     required this.id,
@@ -140,14 +127,6 @@ class _Job {
   _Job(this.item, this.index, this.offset, this.len);
 }
 
-class _DataConn {
-  final Socket socket;
-  final SocketReader reader;
-  final int epoch;
-  bool alive = true;
-  _DataConn(this.socket, this.reader, this.epoch);
-}
-
 class _SyncJob {
   final String folder;
   final List<OutgoingFile> files;
@@ -185,7 +164,7 @@ Future<List<OutgoingFile>> expandItems(List<ShareItem> items) async {
   return out;
 }
 
-class Session extends ChangeNotifier {
+class Session extends ChangeNotifier implements DataClient {
   Session._({
     required this.isClient,
     required this.sid,
@@ -200,11 +179,14 @@ class Session extends ChangeNotifier {
   String peerName;
   String peerOs;
 
-  // client connection parameters
+  // control connection
   List<String> _ips = const [];
   String? _ip;
+  String? _peerHost;
   int _port = kPort;
   int _tlsPort = kTlsPort;
+  int _peerDp = kDataPort;
+  int _peerDtp = kDataTlsPort;
   bool tls = false;
   String _token = '';
   int streams = 4;
@@ -215,14 +197,20 @@ class Session extends ChangeNotifier {
 
   Socket? _ctrl;
   SocketReader? _ctrlReader;
-  final List<_DataConn> _conns = [];
   int _epoch = 0;
+
+  // outgoing data connections (worker isolates)
+  final Set<int> _cids = {};
+  final List<int> _idle = [];
+  final Map<int, _Job> _inflight = {};
+  final Map<int, List<_Job>> _recent = {};
+  bool _everOpened = false;
+  int _reopens = 0;
 
   final List<FeedEntry> feed = [];
   final Map<String, TItem> outgoing = {};
   final Map<String, TItem> incoming = {};
   final ListQueue<_Job> _queue = ListQueue<_Job>();
-  final List<Completer<_Job?>> _waiters = [];
   final List<TItem> _hashQueue = [];
   bool _hashing = false;
   final Map<String, _SyncJob> _syncJobs = {};
@@ -231,6 +219,7 @@ class Session extends ChangeNotifier {
   int recvBytes = 0;
   double upSpeed = 0;
   double downSpeed = 0;
+  double peakSpeed = 0;
   final List<double> samples = [];
   Timer? _tick;
   int _lastSent = 0;
@@ -240,8 +229,6 @@ class Session extends ChangeNotifier {
   DateTime _lastPing = DateTime.now();
   Timer? _graceTimer;
 
-  /// Called whenever an item reaches a final state (done / failed / cancelled)
-  /// or its verification result changes.
   void Function(Session s, TItem it)? onItemUpdate;
   void Function(Session s, String text)? onClip;
 
@@ -249,9 +236,9 @@ class Session extends ChangeNotifier {
   bool get isOpen =>
       state == SState.connecting || state == SState.waiting || state == SState.active || state == SState.reconnecting;
 
-  bool get canAcceptData => state == SState.active;
-
   bool get canResume => state == SState.active || state == SState.reconnecting;
+
+  int get dataStreams => _cids.length;
 
   Iterable<TItem> get allItems sync* {
     yield* outgoing.values;
@@ -259,6 +246,8 @@ class Session extends ChangeNotifier {
   }
 
   bool get busy => allItems.any((i) => i.active);
+
+  bool get _transferring => allItems.any((i) => i.state == FState.running || i.state == FState.queued);
 
   int get totalBytes {
     var t = 0;
@@ -272,7 +261,7 @@ class Session extends ChangeNotifier {
     var t = 0;
     for (final i in allItems) {
       if (i.state == FState.cancelled) continue;
-      t += i.state == FState.done ? i.size : min(i.done, i.size);
+      t += i.state == FState.done ? i.size : min(max(i.done, 0), i.size);
     }
     return t;
   }
@@ -294,7 +283,6 @@ class Session extends ChangeNotifier {
   }
 
   // ------------------------------------------------------------------ creation
-  /// Client side: connect to a receiver.
   static Session connect({
     required String name,
     required List<String> ips,
@@ -316,12 +304,10 @@ class Session extends ChangeNotifier {
     return s;
   }
 
-  /// Server side: a hello was accepted.
   static Session fromServer({
     required Socket ctrl,
     required SocketReader reader,
     required Map<String, dynamic> hello,
-    required int streams,
     required bool tls,
   }) {
     final s = Session._(
@@ -331,12 +317,20 @@ class Session extends ChangeNotifier {
       peerName: (hello['n'] ?? 'جهاز').toString(),
       peerOs: (hello['os'] ?? '').toString(),
     );
-    s.streams = streams;
+    s.streams = Cfg.streams;
     s.tls = tls;
+    s._readPeerPorts(hello);
+    s._peerHost = ctrl.remoteAddress.address;
+    DataEngine.I.bindSession(s.sid, s);
     s._startTick();
     s._sendWelcome(ctrl);
     s._attachCtrl(ctrl, reader);
     return s;
+  }
+
+  void _readPeerPorts(Map<String, dynamic> m) {
+    _peerDp = (m['dp'] as num?)?.toInt() ?? kDataPort;
+    _peerDtp = (m['dtp'] as num?)?.toInt() ?? kDataTlsPort;
   }
 
   void _sendWelcome(Socket so) {
@@ -347,30 +341,26 @@ class Session extends ChangeNotifier {
       'id': Cfg.id,
       'n': Cfg.name,
       'os': Platform.operatingSystem,
-      'streams': streams,
+      'dp': kDataPort,
+      'dtp': kDataTlsPort,
     });
   }
 
   /// Server side: the same client came back after a disconnect.
-  void reattach(Socket ctrl, SocketReader reader) {
+  void reattach(Socket ctrl, SocketReader reader, Map<String, dynamic> hello) {
     if (state != SState.reconnecting) _markDropped();
+    _readPeerPorts(hello);
+    _peerHost = ctrl.remoteAddress.address;
     _sendWelcome(ctrl);
     _attachCtrl(ctrl, reader);
   }
 
   Future<Socket> _open(String ip) async {
-    final Socket so;
     if (tls) {
-      so = await SecureSocket.connect(
-        ip,
-        _tlsPort,
-        timeout: const Duration(seconds: 5),
-        onBadCertificate: TurboTls.accept,
-      );
-    } else {
-      so = await Socket.connect(ip, _port, timeout: const Duration(seconds: 4));
+      return SecureSocket.connect(ip, _tlsPort,
+          timeout: const Duration(seconds: 5), onBadCertificate: TurboTls.accept);
     }
-    return so;
+    return Socket.connect(ip, _port, timeout: const Duration(seconds: 4));
   }
 
   Future<void> _clientRun({required bool resume}) async {
@@ -404,7 +394,8 @@ class Session extends ChangeNotifier {
         'n': Cfg.name,
         'os': Platform.operatingSystem,
         'k': _token,
-        'streams': streams,
+        'dp': kDataPort,
+        'dtp': kDataTlsPort,
         if (resume) 'resume': sid,
       });
       await so.flush();
@@ -413,7 +404,7 @@ class Session extends ChangeNotifier {
         notifyListeners();
       }
       final w = await reader.readFrame().timeout(Duration(seconds: resume ? 15 : 120));
-      if (w['t'] != 'welcome') throw 'رد غير متوقع من الجهاز التاني';
+      if (w['t'] != 'welcome') throw 'رد غير متوقع من الجهاز التاني (ممكن نسخة قديمة من التطبيق)';
       if (w['ok'] != true) {
         so.destroy();
         final reason = (w['reason'] ?? 'الجهاز التاني رفض الاتصال').toString();
@@ -432,50 +423,20 @@ class Session extends ChangeNotifier {
       peerId = (w['id'] ?? peerId).toString();
       peerName = (w['n'] ?? peerName).toString();
       peerOs = (w['os'] ?? '').toString();
-      final st = (w['streams'] as num?)?.toInt() ?? streams;
-      streams = st < 1 ? 1 : (st > 8 ? 8 : st);
+      _readPeerPorts(w);
+      _peerHost = _ip;
+      DataEngine.I.bindSession(sid, this);
       _attachCtrl(so, reader);
-      final ep = _epoch;
-      try {
-        for (var i = 0; i < streams; i++) {
-          final d = await _open(_ip!);
-          if (ep != _epoch) {
-            d.destroy();
-            return;
-          }
-          noDelay(d);
-          writeFrame(d, {'t': 'data', 'sid': sid});
-          await d.flush();
-          addData(d, SocketReader(d));
-        }
-      } catch (e) {
-        if (_conns.isEmpty && ep == _epoch) {
-          if (resume) {
-            _markDropped();
-            notifyListeners();
-            rethrow;
-          }
-          _fail('تعذّر فتح قنوات نقل البيانات: ${errMsg(e)}');
-        }
-        return;
-      }
     } catch (e) {
       if (resume) rethrow;
       _fail(errMsg(e));
     }
   }
 
-  // ------------------------------------------------------------------ attach
+  // ------------------------------------------------------------------ control socket
   void _attachCtrl(Socket ctrl, SocketReader reader) {
     _epoch++;
     final ep = _epoch;
-    for (final c in _conns) {
-      c.alive = false;
-      try {
-        c.socket.destroy();
-      } catch (_) {}
-    }
-    _conns.clear();
     _ctrl = ctrl;
     _ctrlReader = reader;
     final wasReconnect = state == SState.reconnecting;
@@ -484,21 +445,10 @@ class Session extends ChangeNotifier {
     _graceTimer?.cancel();
     _graceTimer = null;
     _lastRx = DateTime.now();
-    _info(wasReconnect ? 'رجع الاتصال — بنكمّل من مكان ما وقفنا' : 'متصل بـ $peerName');
+    _info(wasReconnect ? 'رجع الاتصال — بنكمّل من مكان ما وقفنا' : 'متصل بـ $peerName${tls ? ' (مشفّر)' : ''}');
     _ctrlLoop(ep);
     _offerPending();
     notifyListeners();
-  }
-
-  void addData(Socket so, SocketReader reader) {
-    if (state != SState.active) {
-      so.destroy();
-      return;
-    }
-    final c = _DataConn(so, reader, _epoch);
-    _conns.add(c);
-    _readerLoop(c);
-    _writerLoop(c);
   }
 
   Future<void> _ctrlLoop(int ep) async {
@@ -525,6 +475,192 @@ class Session extends ChangeNotifier {
     } catch (_) {}
   }
 
+  // ------------------------------------------------------------------ data connections
+  void _ensureConns() {
+    if (state != SState.active || _cids.isNotEmpty) return;
+    final host = isClient ? _ip : _peerHost;
+    if (host == null) return;
+    for (var i = 0; i < streams; i++) {
+      _cids.add(DataEngine.I.open(this, sid: sid, host: host, port: tls ? _peerDtp : _peerDp, tls: tls));
+    }
+  }
+
+  void _closeConns() {
+    for (final c in _cids) {
+      DataEngine.I.close(c);
+    }
+    _cids.clear();
+    _idle.clear();
+    _inflight.clear();
+    _recent.clear();
+  }
+
+  @override
+  void onData(Map<String, dynamic> m) {
+    final t = m['t'];
+    final cid = m['cid'];
+    switch (t) {
+      case 'prog':
+        final n = (m['n'] as num).toInt();
+        final f = (m['f'] ?? '').toString();
+        if (m['d'] == 'o') {
+          if (cid is int && !_cids.contains(cid)) return;
+          sentBytes += n;
+          final it = outgoing[f];
+          if (it != null && it.active) it.done += n;
+        } else {
+          recvBytes += n;
+          final it = incoming[f];
+          if (it != null && it.active) {
+            it.done += n;
+            if (it.state == FState.queued || it.state == FState.waiting) it.state = FState.running;
+          }
+        }
+        break;
+      case 'opened':
+        _everOpened = true;
+        _reopens = 0;
+        break;
+      case 'need':
+        if (cid is int) _onNeed(cid);
+        break;
+      case 'sent':
+        if (cid is int) {
+          final j = _inflight.remove(cid);
+          if (j != null) {
+            final l = _recent.putIfAbsent(cid, () => <_Job>[]);
+            l.add(j);
+            if (l.length > 6) l.removeAt(0);
+          }
+        }
+        break;
+      case 'jobfail':
+        if (cid is int) {
+          final j = _inflight.remove(cid);
+          if (j != null) {
+            j.item.done -= (m['n'] as num?)?.toInt() ?? 0;
+            if (j.item.active) _enqueue(j, front: true);
+          }
+        }
+        break;
+      case 'jobbad':
+        if (cid is int) _inflight.remove(cid);
+        final bad = outgoing[(m['f'] ?? '').toString()];
+        if (bad != null && bad.active) {
+          bad.state = FState.failed;
+          bad.error = 'تعذّر قراءة الملف الأصلي';
+          _queue.removeWhere((j) => j.item == bad);
+          _send({'t': 'cancel', 'f': bad.id});
+          onItemUpdate?.call(this, bad);
+        }
+        break;
+      case 'cdead':
+        if (cid is int) _onConnDead(cid, (m['err'] ?? '').toString());
+        break;
+      case 'rchunk':
+        _onChunk((m['f'] ?? '').toString(), (m['i'] as num).toInt());
+        break;
+      case 'rundo':
+        final undo = incoming[(m['f'] ?? '').toString()];
+        if (undo != null && undo.active) undo.done -= (m['n'] as num).toInt();
+        break;
+      case 'werr':
+        final wf = incoming[(m['f'] ?? '').toString()];
+        if (wf != null) _failIncoming(wf, 'الكتابة فشلت (ممكن المساحة خلصت): ${m['err']}');
+        break;
+    }
+  }
+
+  void _onConnDead(int cid, String err) {
+    if (!_cids.remove(cid)) return;
+    _idle.remove(cid);
+    final j = _inflight.remove(cid);
+    if (j != null && j.item.active) _enqueue(j, front: true);
+    // chunks that were still in the kernel buffer may be lost: send them again
+    for (final r in _recent.remove(cid) ?? const <_Job>[]) {
+      if (r.item.active) {
+        r.item.done -= r.len;
+        _enqueue(r, front: true);
+      }
+    }
+    if (_cids.isNotEmpty || state != SState.active) return;
+    final hasWork = outgoing.values.any((i) => i.active && i.offered);
+    if (!hasWork) return;
+    if (!_everOpened) {
+      final msg = 'مش قادر أفتح قناة نقل البيانات للجهاز التاني (المنفذ $_peerDp). '
+          'لو هو كمبيوتر ويندوز، اسمح لـ Turbo Share في الجدار الناري عنده.';
+      for (final it in outgoing.values.toList()) {
+        if (it.active) {
+          it.state = FState.failed;
+          it.error = msg;
+          _send({'t': 'cancel', 'f': it.id});
+          onItemUpdate?.call(this, it);
+        }
+      }
+      _queue.clear();
+      _info(msg);
+      notifyListeners();
+    } else if (_reopens < 3) {
+      _reopens++;
+      Timer(const Duration(milliseconds: 800), _ensureConns);
+    } else {
+      _onDrop();
+    }
+  }
+
+  _Job? _takeJob() {
+    while (_queue.isNotEmpty) {
+      final j = _queue.removeFirst();
+      final it = j.item;
+      if (!it.active) continue;
+      final p = it.path;
+      if (p == null || !File(p).existsSync()) {
+        it.state = FState.failed;
+        it.error = 'الملف الأصلي اتمسح أو اتنقل';
+        _queue.removeWhere((x) => x.item == it);
+        _send({'t': 'cancel', 'f': it.id});
+        onItemUpdate?.call(this, it);
+        continue;
+      }
+      return j;
+    }
+    return null;
+  }
+
+  void _dispatch(int cid, _Job j) {
+    _inflight[cid] = j;
+    if (j.item.state == FState.queued) j.item.state = FState.running;
+    DataEngine.I.job(cid, j.item.id, j.index, j.offset, j.len, j.item.path!);
+  }
+
+  void _onNeed(int cid) {
+    if (!_cids.contains(cid)) return;
+    final j = _takeJob();
+    if (j == null) {
+      if (!_idle.contains(cid)) _idle.add(cid);
+      return;
+    }
+    _dispatch(cid, j);
+  }
+
+  void _enqueue(_Job j, {bool front = false}) {
+    if (front) {
+      _queue.addFirst(j);
+    } else {
+      _queue.add(j);
+    }
+    while (_idle.isNotEmpty && _queue.isNotEmpty) {
+      final cid = _idle.removeAt(0);
+      if (!_cids.contains(cid)) continue;
+      final jj = _takeJob();
+      if (jj == null) {
+        _idle.insert(0, cid);
+        break;
+      }
+      _dispatch(cid, jj);
+    }
+  }
+
   // ------------------------------------------------------------------ drop / reconnect
   void _teardownSockets() {
     _epoch++;
@@ -533,22 +669,19 @@ class Session extends ChangeNotifier {
     } catch (_) {}
     _ctrl = null;
     _ctrlReader = null;
-    for (final c in _conns) {
-      c.alive = false;
-      try {
-        c.socket.destroy();
-      } catch (_) {}
-    }
-    _conns.clear();
-    for (final w in _waiters) {
-      if (!w.isCompleted) w.complete(null);
-    }
-    _waiters.clear();
+    _closeConns();
+    _queue.clear();
+    if (sid.isNotEmpty) DataEngine.I.kill(sid);
+  }
+
+  void _release() {
+    if (sid.isEmpty) return;
+    DataEngine.I.drop(sid);
+    DataEngine.I.unbindSession(sid, this);
   }
 
   void _markDropped() {
     _teardownSockets();
-    _queue.clear();
     for (final it in outgoing.values) {
       if (it.active) {
         it.offered = false;
@@ -566,6 +699,7 @@ class Session extends ChangeNotifier {
     if (state != SState.active) return;
     if (!busy) {
       _teardownSockets();
+      _release();
       state = SState.closed;
       _info('الاتصال اتقفل');
       _stopTick();
@@ -600,6 +734,7 @@ class Session extends ChangeNotifier {
 
   void _fail(String msg) {
     _teardownSockets();
+    _release();
     _graceTimer?.cancel();
     state = SState.failed;
     error = msg;
@@ -607,7 +742,6 @@ class Session extends ChangeNotifier {
       if (it.active) {
         it.state = FState.failed;
         it.error = msg;
-        _closeRaf(it);
         onItemUpdate?.call(this, it);
       }
     }
@@ -616,7 +750,6 @@ class Session extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// User pressed "disconnect".
   Future<void> disconnect() async {
     if (!isOpen) return;
     _send({'t': 'bye'});
@@ -628,32 +761,19 @@ class Session extends ChangeNotifier {
 
   void _closeLocal(String msg) {
     _teardownSockets();
+    _release();
     _graceTimer?.cancel();
     state = SState.closed;
     for (final it in allItems.toList()) {
       if (it.active) {
         it.state = FState.cancelled;
         it.error = msg;
-        _closeRaf(it);
         onItemUpdate?.call(this, it);
       }
     }
     _info(msg);
     _stopTick();
     notifyListeners();
-  }
-
-  void _closeRaf(TItem it) {
-    if (!it.incoming) return;
-    it.lock.run(() async {
-      final raf = it.raf;
-      it.raf = null;
-      if (raf != null) {
-        try {
-          await raf.close();
-        } catch (_) {}
-      }
-    });
   }
 
   // ------------------------------------------------------------------ telemetry
@@ -677,12 +797,13 @@ class Session extends ChangeNotifier {
     if (dt > 0) {
       final up = (sentBytes - _lastSent) / dt;
       final down = (recvBytes - _lastRecv) / dt;
-      upSpeed = upSpeed == 0 ? up : upSpeed * 0.55 + up * 0.45;
-      downSpeed = downSpeed == 0 ? down : downSpeed * 0.55 + down * 0.45;
+      upSpeed = upSpeed == 0 ? up : upSpeed * 0.5 + up * 0.5;
+      downSpeed = downSpeed == 0 ? down : downSpeed * 0.5 + down * 0.5;
+      if (speed > peakSpeed) peakSpeed = speed;
       for (final it in allItems) {
         if (it.state == FState.running) {
           final s = (it.done - it._lastDone) / dt;
-          it.speed = it.speed == 0 ? s : it.speed * 0.55 + s * 0.45;
+          it.speed = it.speed == 0 ? s : it.speed * 0.5 + s * 0.5;
         } else {
           it.speed = 0;
         }
@@ -701,6 +822,7 @@ class Session extends ChangeNotifier {
       }
       if (now.difference(_lastRx).inSeconds > 30) _onDrop();
     }
+    if (_hashQueue.isNotEmpty && !_hashing && !_transferring) _pumpHash();
     notifyListeners();
   }
 
@@ -709,7 +831,6 @@ class Session extends ChangeNotifier {
   }
 
   // ------------------------------------------------------------------ sending
-  /// Adds files to the session (works before and after the connection is up).
   Future<int> offer(List<ShareItem> items) async {
     final files = await expandItems(items);
     _addOutgoing(files, null);
@@ -730,10 +851,8 @@ class Session extends ChangeNotifier {
         ..expectHash = Cfg.verify && f.size > 0;
       outgoing[it.id] = it;
       feed.add(FeedEntry.file(it, incoming: false));
-      if (it.expectHash) _hashQueue.add(it);
     }
     _offerPending();
-    _pumpHash();
     notifyListeners();
   }
 
@@ -772,24 +891,40 @@ class Session extends ChangeNotifier {
     _send({'t': 'hash', 'f': it.id, 'h': it.ownHash});
   }
 
+  void _queueHash(TItem it) {
+    if (!_hashQueue.contains(it)) _hashQueue.add(it);
+    _pumpHash();
+  }
+
+  /// Hashing never competes with transfers for the disk: small files (<32 MB)
+  /// are hashed right away, big ones when the session is idle.
   Future<void> _pumpHash() async {
     if (_hashing) return;
     _hashing = true;
     try {
-      while (_hashQueue.isNotEmpty) {
-        final it = _hashQueue.removeAt(0);
-        if (it.state == FState.cancelled || it.state == FState.failed) continue;
-        final p = it.path;
+      while (true) {
+        TItem? next;
+        final idle = !_transferring;
+        for (final it in _hashQueue) {
+          if (idle || it.size <= (32 << 20)) {
+            next = it;
+            break;
+          }
+        }
+        if (next == null) break;
+        _hashQueue.remove(next);
+        if (next.state == FState.cancelled || next.state == FState.failed) continue;
+        final p = next.path;
         if (p == null) continue;
         try {
-          it.ownHash = await sha256File(p);
+          next.ownHash = await sha256File(p);
         } catch (_) {
-          it.ownHash = '';
+          next.ownHash = '';
         }
-        if (it.incoming) {
-          _compare(it);
+        if (next.incoming) {
+          _compare(next);
         } else {
-          _sendHashIfReady(it);
+          _sendHashIfReady(next);
         }
       }
     } finally {
@@ -809,31 +944,18 @@ class Session extends ChangeNotifier {
       it.verify = VState.mismatch;
       it.error = 'الملف وصل تالف (البصمة مش متطابقة) — ابعته تاني';
     }
-    _send({'t': 'verify', 'f': it.id, 'r': it.verify == VState.ok ? 'ok' : (it.verify == VState.mismatch ? 'mismatch' : 'none')});
+    _send({
+      't': 'verify',
+      'f': it.id,
+      'r': it.verify == VState.ok ? 'ok' : (it.verify == VState.mismatch ? 'mismatch' : 'none'),
+    });
     onItemUpdate?.call(this, it);
     notifyListeners();
   }
 
-  void _enqueue(_Job j) {
-    while (_waiters.isNotEmpty) {
-      final w = _waiters.removeAt(0);
-      if (!w.isCompleted) {
-        w.complete(j);
-        return;
-      }
-    }
-    _queue.add(j);
-  }
-
-  Future<_Job?> _nextJob() {
-    if (_queue.isNotEmpty) return Future<_Job?>.value(_queue.removeFirst());
-    final c = Completer<_Job?>();
-    _waiters.add(c);
-    return c.future;
-  }
-
   void _onAccept(Map<String, dynamic> m) {
     final files = (m['files'] as List?) ?? const [];
+    var added = false;
     for (final raw in files) {
       if (raw is! Map) continue;
       final it = outgoing[(raw['id'] ?? '').toString()];
@@ -860,156 +982,33 @@ class Session extends ChangeNotifier {
       it.state = FState.queued;
       for (final j in jobs) {
         _enqueue(j);
+        added = true;
       }
     }
+    if (added) _ensureConns();
     notifyListeners();
   }
 
-  Future<void> _writerLoop(_DataConn c) async {
-    final ep = c.epoch;
-    while (ep == _epoch && c.alive) {
-      final job = await _nextJob();
-      if (job == null) return;
-      if (ep != _epoch || !c.alive) {
-        if (ep == _epoch) _queue.addFirst(job);
-        return;
-      }
-      final it = job.item;
-      if (!it.active) continue;
-      final src = it.path;
-      if (src == null || !File(src).existsSync()) {
-        it.state = FState.failed;
-        it.error = 'الملف الأصلي اتمسح أو اتنقل';
-        _queue.removeWhere((j) => j.item == it);
-        _send({'t': 'cancel', 'f': it.id});
-        onItemUpdate?.call(this, it);
-        continue;
-      }
-      if (it.state == FState.queued) it.state = FState.running;
-      var written = 0;
-      try {
-        writeFrame(c.socket, {'t': 'c', 'f': it.id, 'i': job.index, 'o': job.offset, 'l': job.len});
-        if (job.len > 0) {
-          final stream = File(src).openRead(job.offset, job.offset + job.len).map<List<int>>((b) {
-            final room = job.len - written;
-            final out = b.length > room ? b.sublist(0, room) : b;
-            written += out.length;
-            it.done += out.length;
-            sentBytes += out.length;
-            return out;
-          });
-          await c.socket.addStream(stream);
-          if (written < job.len) {
-            // The file got shorter while sending: pad so both sides stay in sync.
-            final pad = job.len - written;
-            c.socket.add(Uint8List(pad));
-            written += pad;
-            it.done += pad;
-          }
-        }
-      } catch (_) {
-        it.done -= written;
-        c.alive = false;
-        if (ep == _epoch) {
-          _queue.addFirst(job);
-          _onDataConnDead(c);
-        }
-        return;
-      }
-    }
-  }
-
-  void _onDataConnDead(_DataConn c) {
-    c.alive = false;
-    try {
-      c.socket.destroy();
-    } catch (_) {}
-    _conns.remove(c);
-    if (state == SState.active && _conns.every((x) => !x.alive)) {
-      _onDrop();
-    }
-  }
-
   // ------------------------------------------------------------------ receiving
-  Future<void> _readerLoop(_DataConn c) async {
-    final ep = c.epoch;
-    try {
-      while (ep == _epoch) {
-        final h = await c.reader.readFrame();
-        if (ep != _epoch) return;
-        if (h['t'] != 'c') continue;
-        final id = (h['f'] ?? '').toString();
-        final idx = (h['i'] as num).toInt();
-        final off = (h['o'] as num).toInt();
-        final len = (h['l'] as num).toInt();
-        final it = incoming[id];
-        if (it == null || !it.active || it.doneChunks.contains(idx) || it.partPath == null) {
-          await c.reader.skip(len);
-          recvBytes += len;
-          continue;
-        }
-        await _receiveChunk(c.reader, it, idx, off, len);
-      }
-    } catch (_) {
-      c.alive = false;
-      if (ep == _epoch) _onDataConnDead(c);
+  void _onChunk(String f, int i) {
+    final it = incoming[f];
+    if (it == null || !it.active) return;
+    if (it.doneChunks.contains(i)) {
+      // duplicate (re-sent after a dropped connection): undo double counting
+      it.done -= it.chunkLen(i);
+      return;
     }
-  }
-
-  Future<void> _ensureOpen(TItem it) async {
-    if (it.raf != null || !it.active) return;
-    final f = File(it.partPath!);
-    await f.parent.create(recursive: true);
-    final raf = await f.open(mode: FileMode.append);
-    if (await raf.length() != it.size) await raf.truncate(it.size);
-    it.raf = raf;
-  }
-
-  Future<void> _receiveChunk(SocketReader r, TItem it, int idx, int off, int len) async {
-    try {
-      await it.lock.run(() => _ensureOpen(it));
-    } catch (e) {
-      _failIncoming(it, 'مش قادر أكتب الملف: ${errMsg(e)}');
-    }
-    if (it.state == FState.waiting || it.state == FState.queued) it.state = FState.running;
-    var remaining = len;
-    var at = off;
-    final bb = BytesBuilder(copy: false);
-    while (remaining > 0) {
-      final c = await r.readChunk(min(remaining, 1 << 20));
-      if (c == null) throw const SocketException('closed');
-      remaining -= c.length;
-      recvBytes += c.length;
-      if (!it.active) continue;
-      it.done += c.length;
-      bb.add(c);
-      if (bb.length >= (1 << 20) || remaining == 0) {
-        final bytes = bb.takeBytes();
-        final pos = at;
-        at += bytes.length;
-        try {
-          await it.lock.run(() async {
-            final raf = it.raf;
-            if (raf == null || !it.active) return;
-            await raf.setPosition(pos);
-            await raf.writeFrom(bytes);
-          });
-        } catch (e) {
-          _failIncoming(it, 'الكتابة فشلت (ممكن المساحة خلصت): ${errMsg(e)}');
-        }
-      }
-    }
-    if (!it.active) return;
-    it.doneChunks.add(idx);
+    it.doneChunks.add(i);
+    if (it.state == FState.queued || it.state == FState.waiting) it.state = FState.running;
     Partials.put(Partials.key(peerId, it.name, it.size), it.partPath!, it.doneChunks);
-    if (it.doneChunks.length >= it.chunks) await _finishIncoming(it);
+    if (it.doneChunks.length >= it.chunks) _finishIncoming(it);
   }
 
   void _failIncoming(TItem it, String msg) {
     if (!it.active) return;
     it.state = FState.failed;
     it.error = msg;
-    _closeRaf(it);
+    DataEngine.I.unreg(sid, it.id);
     _send({'t': 'cancel', 'f': it.id});
     onItemUpdate?.call(this, it);
     notifyListeners();
@@ -1030,6 +1029,12 @@ class Session extends ChangeNotifier {
     } else {
       await Directory(File(dest).parent.path).create(recursive: true);
       it.partPath = uniquePath('$dest.tspart');
+    }
+    final raf = await File(it.partPath!).open(mode: FileMode.append);
+    try {
+      if (await raf.length() != it.size) await raf.truncate(it.size);
+    } finally {
+      await raf.close();
     }
   }
 
@@ -1078,8 +1083,14 @@ class Session extends ChangeNotifier {
         }
         it.done = it.state == FState.done ? it.size : it.doneChunkBytes;
       }
-      if (it.active) it.state = FState.queued;
-      resp.add({'id': id, 'skip': it.state == FState.done ? List<int>.generate(it.chunks, (i) => i) : it.doneChunks.toList()});
+      if (it.active) {
+        it.state = FState.queued;
+        DataEngine.I.reg(sid, it.id, it.partPath!, it.size);
+      }
+      resp.add({
+        'id': id,
+        'skip': it.state == FState.done ? List<int>.generate(it.chunks, (i) => i) : it.doneChunks.toList(),
+      });
       if (it.active && it.doneChunks.length >= it.chunks) finishNow.add(it);
     }
     _send({'t': 'accept', 'files': resp});
@@ -1097,14 +1108,8 @@ class Session extends ChangeNotifier {
     it.finishing = true;
     it.state = FState.running;
     try {
-      await it.lock.run(() async {
-        final raf = it.raf;
-        it.raf = null;
-        if (raf != null) {
-          await raf.flush();
-          await raf.close();
-        }
-      });
+      // make sure every worker closed its handle before renaming (Windows)
+      await DataEngine.I.unreg(sid, it.id);
       final part = it.partPath!;
       final pf = File(part);
       if (!pf.existsSync()) await pf.create(recursive: true);
@@ -1130,8 +1135,7 @@ class Session extends ChangeNotifier {
       if (Platform.isAndroid) Native.scanFile(finalPath);
       if (it.expectHash) {
         it.verify = VState.pending;
-        _hashQueue.add(it);
-        _pumpHash();
+        _queueHash(it);
       }
       onItemUpdate?.call(this, it);
     } catch (e) {
@@ -1156,7 +1160,10 @@ class Session extends ChangeNotifier {
       if (it != null && it.state != FState.cancelled && it.state != FState.failed && it.state != FState.done) {
         it.state = FState.done;
         it.done = it.size;
-        if (it.expectHash) it.verify = VState.pending;
+        if (it.expectHash) {
+          it.verify = VState.pending;
+          _queueHash(it);
+        }
         onItemUpdate?.call(this, it);
         notifyListeners();
       }
@@ -1213,15 +1220,7 @@ class Session extends ChangeNotifier {
       _queue.removeWhere((j) => j.item == it);
       _hashQueue.remove(it);
     } else {
-      await it.lock.run(() async {
-        final raf = it.raf;
-        it.raf = null;
-        if (raf != null) {
-          try {
-            await raf.close();
-          } catch (_) {}
-        }
-      });
+      await DataEngine.I.unreg(sid, it.id);
       final p = it.partPath;
       if (p != null) {
         try {
@@ -1243,20 +1242,16 @@ class Session extends ChangeNotifier {
     return true;
   }
 
-  /// Sends what's in the clipboard right now. Returns false if empty/offline.
   Future<bool> sendClipboard() async {
     try {
       final d = await Clipboard.getData(Clipboard.kTextPlain);
-      final t = d?.text ?? '';
-      return sendText(t);
+      return sendText(d?.text ?? '');
     } catch (_) {
       return false;
     }
   }
 
   // ------------------------------------------------------------------ folder sync
-  /// Compares a local folder with "TurboShare/Sync/<name>" on the other device
-  /// and sends only new or modified files. Returns how many files will be sent.
   Future<int> syncFolder(String dirPath) async {
     if (state != SState.active) throw 'لازم تكون متصل بجهاز الأول';
     final name = baseName(dirPath);
@@ -1296,11 +1291,9 @@ class Session extends ChangeNotifier {
       final f = File(joinPath(base, safeRel(r)));
       try {
         final st = await f.stat();
-        if (st.type == FileSystemEntityType.notFound) {
-          need.add(r);
-        } else if (st.size != s) {
-          need.add(r);
-        } else if (mt > 0 && st.modified.millisecondsSinceEpoch + 2000 < mt) {
+        if (st.type == FileSystemEntityType.notFound ||
+            st.size != s ||
+            (mt > 0 && st.modified.millisecondsSinceEpoch + 2000 < mt)) {
           need.add(r);
         }
       } catch (_) {

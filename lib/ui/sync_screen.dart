@@ -143,11 +143,7 @@ class _FolderPickScreenState extends State<FolderPickScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(title: const Text('اختار مجلد')),
-      body: FileBrowser(
-        filter: _filter,
-        folderPick: true,
-        onPickFolder: (p) => Navigator.of(context).pop(p),
-      ),
+      body: FileBrowser(filter: _filter, folderPick: true, onPickFolder: (p) => Navigator.of(context).pop(p)),
     );
   }
 }

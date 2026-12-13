@@ -8,7 +8,6 @@ class K {
   static const line = Color(0xFF252A34);
   static const cyan = Color(0xFF00E5FF);
   static const blue = Color(0xFF3B82F6);
-  static const accent = cyan;
   static const accentSoft = Color(0x2200E5FF);
   static const blueSoft = Color(0x223B82F6);
   static const text = Color(0xFFE6EDF3);

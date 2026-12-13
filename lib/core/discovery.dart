@@ -9,7 +9,7 @@ import 'utils.dart';
 
 /// Zero-config discovery: receivers announce themselves every 1.5 s through
 /// UDP broadcast (every subnet) + UDP multicast; senders listen and build
-/// the radar list. Works on routers and on phone hotspots.
+/// the radar list. Works on routers, hotspots and Wi-Fi Direct groups.
 class Discovery {
   RawDatagramSocket? _ann;
   Timer? _annTimer;

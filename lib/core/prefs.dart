@@ -68,15 +68,6 @@ class Store {
     }
   }
 
-  static void remove(String k) {
-    final p = _p;
-    if (p != null) {
-      p.remove(k);
-    } else {
-      _mem.remove(k);
-    }
-  }
-
   static Map<String, String> loadTrusted() {
     try {
       final s = getStr('trusted');

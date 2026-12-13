@@ -54,6 +54,10 @@ class _PickerScreenState extends State<PickerScreen> {
     final title = widget.mode == PickMode.addTo
         ? 'إضافة ملفات للجلسة'
         : (widget.mode == PickMode.collect ? 'اختار ملفات للمشاركة' : 'اختار اللي هتبعته');
+    final border = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(14),
+      borderSide: const BorderSide(color: K.line),
+    );
     return DefaultTabController(
       length: 5,
       child: Scaffold(
@@ -79,14 +83,8 @@ class _PickerScreenState extends State<PickerScreen> {
                               filled: true,
                               fillColor: K.card,
                               contentPadding: EdgeInsets.zero,
-                              border: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(14),
-                                borderSide: const BorderSide(color: K.line),
-                              ),
-                              enabledBorder: OutlineInputBorder(
-                                borderRadius: BorderRadius.circular(14),
-                                borderSide: const BorderSide(color: K.line),
-                              ),
+                              border: border,
+                              enabledBorder: border,
                             ),
                           ),
                         ),
@@ -165,7 +163,7 @@ class SelectionBar extends StatelessWidget {
   final Session? session;
   const SelectionBar({super.key, required this.mode, this.session});
 
-  Future<void> _act(BuildContext context) async {
+  void _act(BuildContext context) {
     final st = AppState.I;
     if (mode == PickMode.send) {
       Navigator.of(context).push(MaterialPageRoute(builder: (_) => const RadarScreen()));
@@ -178,8 +176,6 @@ class SelectionBar extends StatelessWidget {
         st.clearSelection();
         s.offer(items);
       }
-      Navigator.of(context).pop();
-      return;
     }
     Navigator.of(context).pop();
   }
@@ -242,7 +238,6 @@ class SelectionBar extends StatelessWidget {
 ShareItem _itemOf(MediaEntry m, String kind) =>
     ShareItem(path: m.path, name: m.name.isEmpty ? baseName(m.path) : m.name, size: m.size, kind: kind);
 
-/// "Select all" toggle for the visible list.
 class _SelectAll extends StatelessWidget {
   final List<MediaEntry> items;
   final String kind;
@@ -260,21 +255,20 @@ class _SelectAll extends StatelessWidget {
   }
 }
 
-/// Common loader for media tabs.
 abstract class _MediaTabState<T extends StatefulWidget> extends State<T> with AutomaticKeepAliveClientMixin<T> {
   String get type;
   PickerFilter get filter;
-  late Future<List<MediaEntry>> future = _load(false);
+  late Future<List<MediaEntry>> future = loadData(false);
 
   @override
   bool get wantKeepAlive => true;
 
-  Future<List<MediaEntry>> _load(bool refresh) async {
+  Future<List<MediaEntry>> loadData(bool refresh) async {
     if (Platform.isAndroid && type != 'apps') await Native.requestPerms('media');
     return MediaRepo.load(type, refresh: refresh);
   }
 
-  void reload() => setState(() => future = _load(true));
+  void reload() => setState(() => future = loadData(true));
 
   @override
   void initState() {
@@ -311,10 +305,7 @@ abstract class _MediaTabState<T extends StatefulWidget> extends State<T> with Au
             action: OutlinedButton(onPressed: reload, child: const Text('السماح وإعادة التحميل')),
           );
         }
-        return RefreshIndicator(
-          onRefresh: () async => reload(),
-          child: ListenableBuilder(listenable: AppState.I, builder: (context, _) => body(items)),
-        );
+        return ListenableBuilder(listenable: AppState.I, builder: (context, _) => body(items));
       },
     );
   }
@@ -337,7 +328,7 @@ class _AppsTabState extends _MediaTabState<AppsTab> {
   PickerFilter get filter => widget.filter;
 
   @override
-  Future<List<MediaEntry>> _load(bool refresh) async {
+  Future<List<MediaEntry>> loadData(bool refresh) async {
     if (Platform.isAndroid) {
       final raw = await Native.listApps();
       _icons.clear();
@@ -674,24 +665,18 @@ class _AudioTabState extends _MediaTabState<AudioTab> {
     final items = filter.apply(all);
     final header = Padding(
       padding: const EdgeInsets.fromLTRB(10, 8, 10, 4),
-      child: Row(
-        children: [
-          Flexible(
-            child: SegmentedButton<int>(
-              showSelectedIcon: false,
-              segments: const [
-                ButtonSegment(value: 0, label: Text('المقاطع')),
-                ButtonSegment(value: 1, label: Text('الفنانين')),
-                ButtonSegment(value: 2, label: Text('المجلدات')),
-              ],
-              selected: {_mode},
-              onSelectionChanged: (s) => setState(() {
-                _mode = s.first;
-                _group = null;
-              }),
-            ),
-          ),
+      child: SegmentedButton<int>(
+        showSelectedIcon: false,
+        segments: const [
+          ButtonSegment(value: 0, label: Text('المقاطع')),
+          ButtonSegment(value: 1, label: Text('الفنانين')),
+          ButtonSegment(value: 2, label: Text('المجلدات')),
         ],
+        selected: {_mode},
+        onSelectionChanged: (s) => setState(() {
+          _mode = s.first;
+          _group = null;
+        }),
       ),
     );
     if (_mode == 0) {

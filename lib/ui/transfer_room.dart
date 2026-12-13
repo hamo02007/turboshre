@@ -1,9 +1,12 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../core/app_state.dart';
+import '../core/data_engine.dart';
+import '../core/native.dart';
 import '../core/session.dart';
 import '../core/utils.dart';
 import 'picker_screen.dart';
@@ -55,6 +58,8 @@ class TransferRoom extends StatefulWidget {
 class _TransferRoomState extends State<TransferRoom> {
   final ScrollController _scroll = ScrollController();
   int _lastFeed = 0;
+  Map<String, dynamic> _link = {};
+  Timer? _linkTimer;
 
   Session get s => widget.session;
 
@@ -62,13 +67,23 @@ class _TransferRoomState extends State<TransferRoom> {
   void initState() {
     super.initState();
     s.addListener(_onChange);
+    if (Platform.isAndroid) {
+      _readLink();
+      _linkTimer = Timer.periodic(const Duration(seconds: 5), (_) => _readLink());
+    }
   }
 
   @override
   void dispose() {
+    _linkTimer?.cancel();
     s.removeListener(_onChange);
     _scroll.dispose();
     super.dispose();
+  }
+
+  Future<void> _readLink() async {
+    final l = await Native.linkInfo();
+    if (mounted) setState(() => _link = l);
   }
 
   void _onChange() {
@@ -153,9 +168,12 @@ class _TransferRoomState extends State<TransferRoom> {
                             decoration: BoxDecoration(shape: BoxShape.circle, color: sessionColor(s)),
                           ),
                           const SizedBox(width: 6),
-                          Text(
-                            '${sessionLabel(s)}${s.tls ? ' • مشفّر 🔒' : ''}',
-                            style: const TextStyle(fontSize: 12, color: K.sub),
+                          Flexible(
+                            child: Text(
+                              '${sessionLabel(s)}${s.tls ? ' • مشفّر 🔒' : ''}',
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 12, color: K.sub),
+                            ),
                           ),
                         ],
                       ),
@@ -168,8 +186,7 @@ class _TransferRoomState extends State<TransferRoom> {
               if (s.peerId.isNotEmpty && s.state == SState.active)
                 IconButton(
                   tooltip: trusted ? 'إزالة من الأجهزة الموثوقة' : 'ثق في الجهاز ده (قبول تلقائي)',
-                  icon: Icon(trusted ? Icons.verified_user_rounded : Icons.shield_outlined,
-                      color: trusted ? K.ok : K.sub),
+                  icon: Icon(trusted ? Icons.verified_user_rounded : Icons.shield_outlined, color: trusted ? K.ok : K.sub),
                   onPressed: () {
                     if (trusted) {
                       app.untrust(s.peerId);
@@ -189,7 +206,7 @@ class _TransferRoomState extends State<TransferRoom> {
           ),
           body: Column(
             children: [
-              _Telemetry(session: s),
+              _Telemetry(session: s, link: _link),
               if (s.state == SState.reconnecting)
                 Container(
                   width: double.infinity,
@@ -210,11 +227,7 @@ class _TransferRoomState extends State<TransferRoom> {
                         controller: _scroll,
                         padding: const EdgeInsets.fromLTRB(12, 12, 12, 20),
                         itemCount: s.feed.length,
-                        itemBuilder: (context, i) => _FeedTile(
-                          entry: s.feed[i],
-                          session: s,
-                          onOpen: _open,
-                        ),
+                        itemBuilder: (context, i) => _FeedTile(entry: s.feed[i], session: s, onOpen: _open),
                       ),
               ),
               if (s.state == SState.active)
@@ -222,15 +235,10 @@ class _TransferRoomState extends State<TransferRoom> {
                   top: false,
                   child: Container(
                     padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
-                    decoration: const BoxDecoration(
-                      color: K.card,
-                      border: Border(top: BorderSide(color: K.line)),
-                    ),
+                    decoration: const BoxDecoration(color: K.card, border: Border(top: BorderSide(color: K.line))),
                     child: Row(
                       children: [
-                        Expanded(
-                          child: GradientButton(label: 'إرسال المزيد', icon: Icons.add_rounded, onPressed: _sendMore),
-                        ),
+                        Expanded(child: GradientButton(label: 'إرسال المزيد', icon: Icons.add_rounded, onPressed: _sendMore)),
                         const SizedBox(width: 10),
                         IconButton.filledTonal(
                           tooltip: 'إرسال الحافظة',
@@ -286,9 +294,33 @@ class _Waiting extends StatelessWidget {
   }
 }
 
+class _Chip extends StatelessWidget {
+  final IconData icon;
+  final String text;
+  final Color color;
+  const _Chip(this.icon, this.text, {this.color = K.sub});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(color: K.card2, borderRadius: BorderRadius.circular(20), border: Border.all(color: K.line)),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 13, color: color),
+          const SizedBox(width: 4),
+          Text(text, style: TextStyle(fontSize: 11, color: color)),
+        ],
+      ),
+    );
+  }
+}
+
 class _Telemetry extends StatelessWidget {
   final Session session;
-  const _Telemetry({required this.session});
+  final Map<String, dynamic> link;
+  const _Telemetry({required this.session, required this.link});
 
   @override
   Widget build(BuildContext context) {
@@ -296,6 +328,9 @@ class _Telemetry extends StatelessWidget {
     final total = s.totalBytes;
     final done = s.doneBytes;
     final p = total > 0 ? done / total : 0.0;
+    final lk = linkLabel(link);
+    final freq = (link['freq'] as num?)?.toInt() ?? 0;
+    final slow = freq > 0 && freq < 4900;
     return Container(
       margin: const EdgeInsets.fromLTRB(12, 4, 12, 0),
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
@@ -330,8 +365,8 @@ class _Telemetry extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.end,
                 children: [
                   Text('↑ ${fmtSpeed(s.upSpeed)}', textDirection: TextDirection.ltr, style: const TextStyle(color: K.sub, fontSize: 12)),
-                  Text('↓ ${fmtSpeed(s.downSpeed)}',
-                      textDirection: TextDirection.ltr, style: const TextStyle(color: K.sub, fontSize: 12)),
+                  Text('↓ ${fmtSpeed(s.downSpeed)}', textDirection: TextDirection.ltr, style: const TextStyle(color: K.sub, fontSize: 12)),
+                  Text('أعلى: ${fmtSpeed(s.peakSpeed)}', style: const TextStyle(color: K.sub, fontSize: 11)),
                 ],
               ),
             ],
@@ -341,12 +376,7 @@ class _Telemetry extends StatelessWidget {
           const SizedBox(height: 10),
           ClipRRect(
             borderRadius: BorderRadius.circular(8),
-            child: LinearProgressIndicator(
-              value: total > 0 ? p : 0,
-              minHeight: 8,
-              backgroundColor: K.line,
-              color: K.cyan,
-            ),
+            child: LinearProgressIndicator(value: total > 0 ? p : 0, minHeight: 8, backgroundColor: K.line, color: K.cyan),
           ),
           const SizedBox(height: 8),
           Row(
@@ -359,6 +389,24 @@ class _Telemetry extends StatelessWidget {
               ),
             ],
           ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              _Chip(Icons.bolt_rounded, '${s.dataStreams > 0 ? s.dataStreams : s.streams} مسارات متوازية', color: K.cyan),
+              _Chip(Icons.memory_rounded, '${DataEngine.I.workers} أنوية نقل'),
+              if (lk.isNotEmpty) _Chip(Icons.wifi_rounded, lk, color: slow ? K.warn : K.ok),
+            ],
+          ),
+          if (slow)
+            const Padding(
+              padding: EdgeInsets.only(top: 6),
+              child: Text(
+                '⚠ الواي فاي هنا 2.4GHz وده بيحدد السرعة. شغّل "وضع التيربو" عند المستقبل لاتصال 5GHz مباشر.',
+                style: TextStyle(color: K.warn, fontSize: 11.5, height: 1.5),
+              ),
+            ),
         ],
       ),
     );
@@ -381,12 +429,11 @@ class _FeedTile extends StatelessWidget {
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
             decoration: BoxDecoration(color: K.card2, borderRadius: BorderRadius.circular(20)),
-            child: Text(e.text ?? '', style: const TextStyle(color: K.sub, fontSize: 12)),
+            child: Text(e.text ?? '', textAlign: TextAlign.center, style: const TextStyle(color: K.sub, fontSize: 12)),
           ),
         ),
       );
     }
-    // Outgoing on the start side, incoming on the end side (chat style).
     final mine = !e.incoming;
     final bubble = e.kind == 'clip' ? _clip(context, e) : _file(context, e.item!);
     return Align(
@@ -477,8 +524,8 @@ class _FeedTile extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(it.displayName, maxLines: 1, overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(fontWeight: FontWeight.w600)),
+                    Text(it.displayName,
+                        maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontWeight: FontWeight.w600)),
                     const SizedBox(height: 2),
                     Row(
                       children: [
@@ -486,9 +533,7 @@ class _FeedTile extends StatelessWidget {
                         const SizedBox(width: 8),
                         Flexible(
                           child: Text(status,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(color: sc, fontSize: 11.5)),
+                              maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(color: sc, fontSize: 11.5)),
                         ),
                         if (it.verify != VState.none) ...[
                           const SizedBox(width: 6),
@@ -547,7 +592,7 @@ class _VerifyBadge extends StatelessWidget {
         return const Tooltip(message: 'البصمة مش متطابقة', child: Icon(Icons.gpp_bad_rounded, size: 15, color: K.danger));
       case VState.pending:
         return const Tooltip(
-          message: 'بيتحقق من سلامة الملف…',
+          message: 'هيتحقق من سلامة الملف بعد ما النقل يخلص…',
           child: SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 1.6)),
         );
       case VState.none:

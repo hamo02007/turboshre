@@ -6,7 +6,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- ============ الشبكة والواي فاي ============ -->
+    <!-- ============ الشبكة والواي فاي و Wi-Fi Direct ============ -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
@@ -14,12 +14,12 @@
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <!-- ضروري لاستقبال رسائل البحث (UDP Broadcast / Multicast) -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
-    <!-- Android 13+: نقطة الاتصال من غير ما نطلب الموقع (GPS) -->
+    <!-- Android 13+: وضع التيربو ونقطة الاتصال من غير ما نطلب الموقع (GPS) -->
     <uses-permission
         android:name="android.permission.NEARBY_WIFI_DEVICES"
         android:usesPermissionFlags="neverForLocation"
         tools:targetApi="33" />
-    <!-- Android 12 وأقدم: نقطة الاتصال والبحث بالبلوتوث محتاجين الموقع -->
+    <!-- Android 12 وأقدم: Wi-Fi Direct ونقطة الاتصال والبحث بالبلوتوث محتاجين الموقع -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" android:maxSdkVersion="32" />
 
@@ -39,17 +39,14 @@
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
-    <!-- مدير الملفات: إرسال أي صيغة وأي مجلد -->
     <uses-permission
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
 
     <!-- ============ التطبيقات ============ -->
-    <!-- عرض التطبيقات المثبتة لإرسالها APK -->
     <uses-permission
         android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
-    <!-- زرار "تثبيت" لملفات APK المستلمة -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- ============ العمل في الخلفية أثناء النقل ============ -->
@@ -60,6 +57,7 @@
 
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
     <uses-feature android:name="android.hardware.wifi" android:required="false" />
+    <uses-feature android:name="android.hardware.wifi.direct" android:required="false" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <application
@@ -88,13 +86,11 @@
             </intent-filter>
         </activity>
 
-        <!-- خدمة النقل في الخلفية (الشاشة مقفولة) -->
         <service
             android:name=".TransferService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
-        <!-- FileProvider: فتح الملفات المستلمة وتثبيت APK بأمان (بدون FileUriExposedException) -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

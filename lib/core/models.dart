@@ -69,6 +69,12 @@ class ConnectInfo {
   final String pass;
   final int sec;
 
+  /// '' | 'p2p' (Wi-Fi Direct turbo link) | 'ap' (normal hotspot)
+  final String link;
+
+  /// Wi-Fi Direct / hotspot frequency in MHz (0 = unknown)
+  final int freq;
+
   ConnectInfo({
     this.id = '',
     required this.name,
@@ -79,6 +85,8 @@ class ConnectInfo {
     this.ssid = '',
     this.pass = '',
     this.sec = 1,
+    this.link = '',
+    this.freq = 0,
   });
 
   Map<String, dynamic> toJson() => {
@@ -91,6 +99,8 @@ class ConnectInfo {
         'ssid': ssid,
         'pass': pass,
         'sec': sec,
+        'lk': link,
+        'fq': freq,
       };
 
   String encode() => 'turboshare:${jsonEncode(toJson())}';
@@ -105,6 +115,8 @@ class ConnectInfo {
         ssid: (j['ssid'] ?? '').toString(),
         pass: (j['pass'] ?? '').toString(),
         sec: (j['sec'] as num?)?.toInt() ?? 1,
+        link: (j['lk'] ?? '').toString(),
+        freq: (j['fq'] as num?)?.toInt() ?? 0,
       );
 
   /// Accepts "turboshare:{json}", raw json, "192.168.1.5" or "192.168.1.5:48620".

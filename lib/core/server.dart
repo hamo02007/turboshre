@@ -14,15 +14,15 @@ class AskResult {
   const AskResult(this.ok, this.trust);
 }
 
-/// Always-on listener (plain TCP + TLS). Accepts control and data sockets
-/// and turns accepted hellos into [Session]s.
+/// Always-on control listener (plain TCP + TLS). Accepted hellos become
+/// [Session]s. Data connections are handled by the DataEngine workers.
 class ReceiverServer {
   ServerSocket? _plain;
   SecureServerSocket? _secure;
   String? error;
 
-  /// Token shown inside the QR code / BLE payload. A hello carrying it is
-  /// accepted without asking (the user physically scanned the code).
+  /// Token inside the QR code / BLE payload. A hello carrying it is accepted
+  /// without asking (the user physically scanned the code).
   String pairToken = randomHex(6);
 
   Future<AskResult> Function(Map<String, dynamic> hello)? onAsk;
@@ -78,19 +78,8 @@ class ReceiverServer {
     final r = SocketReader(so);
     try {
       final m = await r.readFrame().timeout(const Duration(seconds: 15));
-      final t = m['t'];
-      if (t == 'data') {
-        final s = findSession?.call((m['sid'] ?? '').toString());
-        if (s == null || !s.canAcceptData) {
-          so.destroy();
-          return;
-        }
-        noDelay(so);
-        s.addData(so, r);
-        return;
-      }
-      if (t != 'hello' || m['m'] != kMagic) {
-        so.destroy();
+      if (m['t'] != 'hello' || m['m'] != kMagic) {
+        await _reject(so, 'نسخة مختلفة من التطبيق — حدّث Turbo Share على الجهازين');
         return;
       }
       noDelay(so);
@@ -99,7 +88,7 @@ class ReceiverServer {
       if (resume.isNotEmpty) {
         final s = findSession?.call(resume);
         if (s != null && s.peerId == peerId && s.canResume) {
-          s.reattach(so, r);
+          s.reattach(so, r, m);
         } else {
           await _reject(so, 'الجلسة انتهت');
         }
@@ -122,9 +111,7 @@ class ReceiverServer {
         await _reject(so, 'الجهاز التاني رفض الاتصال');
         return;
       }
-      final req = (m['streams'] as num?)?.toInt() ?? 4;
-      final streams = req < 1 ? 1 : (req > 8 ? 8 : req);
-      final s = Session.fromServer(ctrl: so, reader: r, hello: m, streams: streams, tls: so is SecureSocket);
+      final s = Session.fromServer(ctrl: so, reader: r, hello: m, tls: so is SecureSocket);
       if (trust) onTrust?.call(peerId, (m['n'] ?? 'جهاز').toString());
       onSession?.call(s);
     } catch (_) {

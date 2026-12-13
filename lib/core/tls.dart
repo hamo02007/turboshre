@@ -1,28 +1,28 @@
 import 'dart:convert';
 import 'dart:io';
 
-/// Encryption for the transfer channel (TLS 1.2/1.3 through BoringSSL,
-/// hardware accelerated AES-GCM on most devices).
+/// Encryption for the transfer channel (TLS through BoringSSL, hardware
+/// accelerated AES-GCM on most devices).
 ///
 /// Every Turbo Share build ships the same certificate. The client accepts
-/// only this exact certificate (pinning), so traffic is encrypted and can't
-/// be read by other devices on the same Wi-Fi / hotspot.
+/// only this exact certificate (pinning), so other devices on the same
+/// Wi-Fi / hotspot can't read the traffic.
 class TurboTls {
   static const String certPem = '''-----BEGIN CERTIFICATE-----
-MIIBkDCCATWgAwIBAgIUUuuItOjNooMqhk0o/KxOE3LNXy4wCgYIKoZIzj0EAwIw
-HDEaMBgGA1UEAwwRdHVyYm8tc2hhcmUubG9jYWwwIBcNMjYxMjEzMjAwNjA3WhgP
-MjEyNjExMTkyMDA2MDdaMBwxGjAYBgNVBAMMEXR1cmJvLXNoYXJlLmxvY2FsMFkw
-EwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE1ot/nilJdGBFCTpe+4K7/ybYeVDeb137
-E3qC9aJdOBupsXK23S4m2JmQ0iiq2/9iySQt3zHiuJ0T9P3/IIQhv6NTMFEwHQYD
-VR0OBBYEFCgH5skAPaQvb/YX7du9L3vdtW6XMB8GA1UdIwQYMBaAFCgH5skAPaQv
-b/YX7du9L3vdtW6XMA8GA1UdEwEB/wQFMAMBAf8wCgYIKoZIzj0EAwIDSQAwRgIh
-AMCtElGe+VM+d5bS4AVde9i7MLviIoGM6zparlPEX2CeAiEA9tO53ZehiF+0Ql6H
-bXfqp6AV7Q+J+ebCHxREvpe+gt0=
+MIIBkDCCATWgAwIBAgIUY/Byt9Kw3xoBcPnlactcl7jm0E4wCgYIKoZIzj0EAwIw
+HDEaMBgGA1UEAwwRdHVyYm8tc2hhcmUubG9jYWwwIBcNMjYxMjEzMjExNDM1WhgP
+MjEyNjExMTkyMTE0MzVaMBwxGjAYBgNVBAMMEXR1cmJvLXNoYXJlLmxvY2FsMFkw
+EwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEJ3McC/E9P1QtoQnrsi7CpDRjcrO3nUy4
+dTT9jJ41NguLZc/SqiaufBNPe4Sdku3frtELuVwj56sEZyjS4tV7u6NTMFEwHQYD
+VR0OBBYEFE48uEzejHqR5mLQf7J3SLb46xEHMB8GA1UdIwQYMBaAFE48uEzejHqR
+5mLQf7J3SLb46xEHMA8GA1UdEwEB/wQFMAMBAf8wCgYIKoZIzj0EAwIDSQAwRgIh
+AM49exLuti2pGkVRPyO6VmLzSkNq0/8HXrN7F1C2KVobAiEAjkXVcfuHDpsPPt6G
+dPfToLN4dle782ZPsIVBFLjfLJ8=
 -----END CERTIFICATE-----''';
 
   static const String keyPem = '''-----BEGIN PRIVATE KEY-----
-MEECAQAwEwYHKoZIzj0CAQYIKoZIzj0DAQcEJzAlAgEBBCBXRjazd48w95EgYzbL
-x9Wdeb1Pqkf+79xS1hOTP8aEGw==
+MEECAQAwEwYHKoZIzj0CAQYIKoZIzj0DAQcEJzAlAgEBBCB7izHcDfAf3R8toZ6l
+jN1xZwQ+UApkEELyABVdJqZlfw==
 -----END PRIVATE KEY-----''';
 
   static SecurityContext? _ctx;
@@ -39,7 +39,7 @@ x9Wdeb1Pqkf+79xS1hOTP8aEGw==
 
   static String _norm(String s) => s.replaceAll(RegExp(r'\s+'), '');
 
-  /// onBadCertificate callback for the client: accept only our certificate.
+  /// onBadCertificate callback for clients: accept only our certificate.
   static bool accept(X509Certificate cert) {
     try {
       return _norm(cert.pem) == _norm(certPem);

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../core/app_state.dart';
 import '../core/constants.dart';
+import '../core/data_engine.dart';
 import '../core/firewall.dart';
 import '../core/permissions.dart';
 import '../core/prefs.dart';
@@ -137,22 +138,18 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                         ),
                     ],
                   ),
-                  const SectionTitle('النقل'),
-                  _switch('تشفير النقل (TLS)', 'بيحمي الملفات على الشبكات العامة. ممكن يقلل السرعة شوية على الموبايلات القديمة.',
-                      Cfg.encrypt, st.setEncrypt),
-                  const SizedBox(height: 8),
-                  _switch('التحقق من سلامة الملفات (SHA-256)', 'بيتأكد إن كل بايت وصل صح بعد النقل.', Cfg.verify,
-                      st.setVerify),
-                  const SizedBox(height: 8),
+                  const SectionTitle('السرعة والنقل'),
                   Panel(
                     padding: const EdgeInsets.fromLTRB(16, 12, 16, 6),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text('عدد المسارات المتوازية: ${Cfg.streams}',
-                            style: const TextStyle(fontWeight: FontWeight.w600)),
-                        const Text('أكتر = أسرع غالبًا على واي فاي 5GHz. الافتراضي 4.',
-                            style: TextStyle(color: K.sub, fontSize: 12)),
+                        Text('عدد المسارات المتوازية: ${Cfg.streams}', style: const TextStyle(fontWeight: FontWeight.w600)),
+                        Text(
+                          'كل مسار اتصال منفصل بيشتغل على نواة معالج لوحده (${DataEngine.I.workers} أنوية نقل). '
+                          '4 مناسب لمعظم الأجهزة، جرّب 6-8 على واي فاي 5GHz/6GHz أو كابل.',
+                          style: const TextStyle(color: K.sub, fontSize: 12, height: 1.5),
+                        ),
                         Slider(
                           value: Cfg.streams.toDouble(),
                           min: 1,
@@ -164,6 +161,12 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                       ],
                     ),
                   ),
+                  const SizedBox(height: 8),
+                  _switch('تشفير النقل (TLS)',
+                      'بيحمي الملفات على الشبكات العامة. على الموبايلات القديمة ممكن يقلل السرعة شوية.', Cfg.encrypt, st.setEncrypt),
+                  const SizedBox(height: 8),
+                  _switch('التحقق من سلامة الملفات (SHA-256)',
+                      'بيتأكد إن كل بايت وصل صح. بيشتغل بعد النقل علشان مايبطّأش السرعة.', Cfg.verify, st.setVerify),
                   const SectionTitle('الاستقبال'),
                   _switch('ظاهر دايمًا', 'الأجهزة التانية تلاقيك حتى لو شاشة "استقبال" مقفولة.', Cfg.alwaysVisible,
                       (v) => st.setAlwaysVisible(v)),
@@ -225,7 +228,7 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                           Expanded(
                             child: Text(st.firewallOk == true
                                 ? 'مسموح — الأجهزة التانية تقدر توصلك'
-                                : 'مش متأكد إنه مسموح. اضغط "السماح" ووافق على رسالة ويندوز.'),
+                                : 'مش مسموح (أو القواعد قديمة). اضغط "السماح" ووافق على رسالة ويندوز.'),
                           ),
                           FilledButton(
                             onPressed: () async {
@@ -239,8 +242,8 @@ class _SettingsScreenState extends State<SettingsScreen> with WidgetsBindingObse
                     ),
                   ],
                   const SectionTitle('عن التطبيق'),
-                  Hint('$kAppName • منافذ: TCP $kPort / TLS $kTlsPort / بحث UDP $kDiscoveryPort / متصفح $kWebPort\n'
-                      'معرّف الجهاز: ${Cfg.id}'),
+                  Hint('$kAppName v3 • منافذ: تحكم $kPort/$kTlsPort • بيانات $kDataPort/$kDataTlsPort • '
+                      'بحث UDP $kDiscoveryPort • متصفح $kWebPort\nمعرّف الجهاز: ${Cfg.id}'),
                 ],
               ),
             ),

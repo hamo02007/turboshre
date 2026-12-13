@@ -189,6 +189,17 @@ class _FileBrowserState extends State<FileBrowser> with AutomaticKeepAliveClient
     _open(parent == d ? null : parent);
   }
 
+  int _cmp(FileSystemEntity a, FileSystemEntity b) {
+    final sa = _stats[a.path];
+    final sb = _stats[b.path];
+    final sort = widget.filter.sort;
+    if (sort == SortBy.newest) {
+      return (sb?.modified ?? DateTime(0)).compareTo(sa?.modified ?? DateTime(0));
+    }
+    if (sort == SortBy.size) return (sb?.size ?? 0).compareTo(sa?.size ?? 0);
+    return baseName(a.path).toLowerCase().compareTo(baseName(b.path).toLowerCase());
+  }
+
   List<FileSystemEntity> _visible() {
     final q = widget.filter.query.toLowerCase();
     final dirs = <FileSystemEntity>[];
@@ -203,23 +214,8 @@ class _FileBrowserState extends State<FileBrowser> with AutomaticKeepAliveClient
         files.add(e);
       }
     }
-    int cmp(FileSystemEntity a, FileSystemEntity b) {
-      final sa = _stats[a.path];
-      final sb = _stats[b.path];
-      switch (widget.filter.sort) {
-        case SortBy.newest:
-          return (sb?.modified ?? DateTime(0)).compareTo(sa?.modified ?? DateTime(0));
-        case SortBy.size:
-          return (sb?.size ?? 0).compareTo(sa?.size ?? 0);
-        case SortBy.name:
-          return baseName(a.path).toLowerCase().compareTo(baseName(b.path).toLowerCase());
-      }
-      // ignore: dead_code
-      return 0;
-    }
-
     dirs.sort((a, b) => baseName(a.path).toLowerCase().compareTo(baseName(b.path).toLowerCase()));
-    files.sort(cmp);
+    files.sort(_cmp);
     return [...dirs, ...files];
   }
 

@@ -199,10 +199,7 @@ class Avatar extends StatelessWidget {
       alignment: Alignment.center,
       child: icon != null
           ? Icon(icon, color: Colors.white, size: size * .48)
-          : Text(
-              initials,
-              style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: size * .42),
-            ),
+          : Text(initials, style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: size * .42)),
     );
   }
 }
@@ -262,7 +259,6 @@ class FileIcon extends StatelessWidget {
   }
 }
 
-/// Animated radar. Optional [peers] are drawn as tappable avatars on the rings.
 class RadarPeer {
   final String id;
   final String label;
@@ -271,6 +267,7 @@ class RadarPeer {
   RadarPeer({required this.id, required this.label, required this.onTap, this.icon});
 }
 
+/// Animated radar. [peers] are drawn as tappable avatars on the rings.
 class Radar extends StatefulWidget {
   final double size;
   final Widget child;
@@ -296,9 +293,7 @@ class _RadarState extends State<Radar> with SingleTickerProviderStateMixin {
     final s = widget.size;
     const av = 50.0;
     final children = <Widget>[
-      Positioned.fill(
-        child: RepaintBoundary(child: CustomPaint(painter: _RadarPainter(_c))),
-      ),
+      Positioned.fill(child: RepaintBoundary(child: CustomPaint(painter: _RadarPainter(_c)))),
       Center(child: widget.child),
     ];
     for (var i = 0; i < widget.peers.length && i < 10; i++) {
@@ -317,10 +312,7 @@ class _RadarState extends State<Radar> with SingleTickerProviderStateMixin {
             mainAxisSize: MainAxisSize.min,
             children: [
               Container(
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  border: Border.all(color: K.bg, width: 3),
-                ),
+                decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: K.bg, width: 3)),
                 child: Avatar(name: p.label, size: av - 6, icon: p.icon),
               ),
               SizedBox(
@@ -372,7 +364,6 @@ class _RadarPainter extends CustomPainter {
           ..color = Color.fromARGB(alpha, 0x00, 0xE5, 0xFF),
       );
     }
-    // sweeping beam
     final sweep = Paint()
       ..shader = SweepGradient(
         colors: const [Color(0x0000E5FF), Color(0x3300E5FF)],
@@ -485,4 +476,13 @@ Future<String?> promptText(
 
 void snack(BuildContext context, String msg) {
   ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+}
+
+/// "5 GHz • 866 Mbps" style link description (Android Wi-Fi).
+String linkLabel(Map<String, dynamic> li) {
+  final f = (li['freq'] as num?)?.toInt() ?? 0;
+  final mbps = (li['mbps'] as num?)?.toInt() ?? 0;
+  if (f <= 0) return '';
+  final band = f >= 5900 ? '6 GHz' : (f >= 4900 ? '5 GHz' : '2.4 GHz');
+  return mbps > 0 ? '$band • $mbps Mbps' : band;
 }

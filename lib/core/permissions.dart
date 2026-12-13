@@ -2,19 +2,17 @@ import 'dart:io';
 
 import 'native.dart';
 
-/// Runtime permissions, adapted to the Android version (handled natively in
-/// MainActivity.requestPerms):
-///  - Android 13+ : NEARBY_WIFI_DEVICES + BLUETOOTH_* (no location needed),
+/// Runtime permissions, adapted to the Android version (see MainActivity.permsFor):
+///  - Android 13+ : NEARBY_WIFI_DEVICES (neverForLocation) + BLUETOOTH_*,
 ///                  READ_MEDIA_*, POST_NOTIFICATIONS
-///  - Android 12  : BLUETOOTH_* + location (for the hotspot)
-///  - Android 8-11: location (hotspot + BLE scan) + storage
+///  - Android 12  : BLUETOOTH_* + location (hotspot / Wi-Fi Direct)
+///  - Android 8-11: location (hotspot / Wi-Fi Direct / BLE scan) + storage
 /// Special permissions open the system settings screen:
 ///  - MANAGE_EXTERNAL_STORAGE (browse every file)
 ///  - REQUEST_INSTALL_PACKAGES (install received APKs)
 class PermissionService {
   static bool _startupDone = false;
 
-  /// Basic permissions asked once when the app starts.
   static Future<void> requestStartup() async {
     if (!Platform.isAndroid || _startupDone) return;
     _startupDone = true;
