@@ -1,7 +1,7 @@
 name: turbo_share
-description: "Turbo Share - fast offline file sharing (Android / Windows / Linux)."
+description: "Turbo Share - fast offline file sharing for Android, Windows and Linux."
 publish_to: 'none'
-version: 1.0.0+1
+version: 2.0.0+2
 
 environment:
   sdk: '>=3.4.0 <4.0.0'
@@ -10,6 +10,11 @@ dependencies:
   flutter:
     sdk: flutter
   qr_flutter: ^4.1.0
+  mobile_scanner: ^7.0.0
+  shared_preferences: ^2.3.2
+  crypto: ^3.0.3
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/logo.png

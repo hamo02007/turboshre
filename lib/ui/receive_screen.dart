@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -6,13 +5,17 @@ import 'package:flutter/services.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 
 import '../core/app_state.dart';
+import '../core/constants.dart';
+import '../core/firewall.dart';
+import '../core/models.dart';
 import '../core/native.dart';
-import '../core/transfer.dart';
+import '../core/prefs.dart';
 import '../core/utils.dart';
 import 'theme.dart';
-import 'transfer_screen.dart';
 import 'widgets.dart';
 
+/// Receiver mode: visible on the network + Bluetooth, shows a QR code with
+/// the connection info (IP:Port:Token), optional instant hotspot.
 class ReceiveScreen extends StatefulWidget {
   const ReceiveScreen({super.key});
   @override
@@ -21,11 +24,11 @@ class ReceiveScreen extends StatefulWidget {
 
 class _ReceiveScreenState extends State<ReceiveScreen> {
   List<String> _ips = [];
-  String? _err;
   bool _hotspotOn = false;
   bool _hotspotBusy = false;
   Map<String, dynamic>? _hs;
   String _bt = ''; // '' | on | off | <error>
+  bool _fwBusy = false;
 
   @override
   void initState() {
@@ -35,44 +38,32 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
 
   @override
   void dispose() {
-    final st = AppState.I;
-    st.receiver.stop();
-    st.receiver.onOffer = null;
-    st.receiver.onTask = null;
-    st.discovery.stopAnnounce();
+    AppState.I.leaveReceive();
     Native.stopBeacon();
     if (_hotspotOn) Native.stopHotspot();
-    Native.setMulticast(false);
     super.dispose();
   }
 
-  void _snack(String m) {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
-  }
-
   Future<void> _start() async {
-    final st = AppState.I;
-    st.receiver.onOffer = _onOffer;
-    st.receiver.onTask = _onTask;
-    st.receiver.resolveDir = () async {
-      if (st.receiveDir.isEmpty) st.receiveDir = await resolveReceiveDir();
-      return st.receiveDir;
-    };
     await Native.requestPerms('nearby');
-    await Native.setMulticast(true);
-    try {
-      await st.receiver.start();
-    } catch (e) {
-      if (mounted) {
-        setState(() => _err = 'مش قادر أفتح منفذ الاستقبال ($kTransferPort). ممكن تكون في نسخة تانية من التطبيق شغالة.');
-      }
-    }
-    try {
-      await st.discovery.startAnnounce(id: st.id, name: st.deviceName);
-    } catch (_) {}
+    await AppState.I.enterReceive();
     await _refreshIps();
     await _beacon();
+  }
+
+  ConnectInfo _info() {
+    final hs = _hs;
+    return ConnectInfo(
+      id: Cfg.id,
+      name: Cfg.name,
+      ips: _ips,
+      port: kPort,
+      tlsPort: kTlsPort,
+      token: AppState.I.server.pairToken,
+      ssid: (hs?['ssid'] ?? '').toString(),
+      pass: (hs?['pass'] ?? '').toString(),
+      sec: (hs?['sec'] as num?)?.toInt() ?? 1,
+    );
   }
 
   Future<void> _refreshIps() async {
@@ -87,17 +78,8 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
       if (mounted) setState(() => _bt = 'off');
       return;
     }
-    final hs = _hs;
-    final payload = jsonEncode({
-      'n': AppState.I.deviceName,
-      'ips': _ips,
-      'port': kTransferPort,
-      'ssid': hs?['ssid'] ?? '',
-      'pass': hs?['pass'] ?? '',
-      'sec': hs?['sec'] ?? 1,
-    });
     try {
-      await Native.startBeacon(payload, AppState.I.deviceName);
+      await Native.startBeacon(_info().encode(), Cfg.name);
       if (mounted) setState(() => _bt = 'on');
     } catch (e) {
       if (mounted) setState(() => _bt = e is PlatformException ? (e.message ?? 'خطأ في البلوتوث') : '$e');
@@ -108,60 +90,30 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
     setState(() => _hotspotBusy = true);
     if (v) {
       try {
-        final info = await Native.startHotspot();
-        _hs = info;
-        _hotspotOn = true;
-        await Future.delayed(const Duration(milliseconds: 1500));
-        await _refreshIps();
-        await _beacon();
+        final sdk = await Native.sdkInt();
+        if (sdk < 33 && !await Native.locationOn()) {
+          if (mounted) snack(context, 'شغّل الموقع (Location) الأول — أندرويد محتاجه عشان نقطة الاتصال');
+          await Native.openLocationSettings();
+        } else {
+          final info = await Native.startHotspot();
+          _hs = info;
+          _hotspotOn = true;
+          await Future<void>.delayed(const Duration(milliseconds: 1500));
+          await _refreshIps();
+          await _beacon();
+        }
       } catch (e) {
-        _snack(e is PlatformException ? (e.message ?? 'فشل تشغيل نقطة الاتصال') : '$e');
+        if (mounted) snack(context, e is PlatformException ? (e.message ?? 'فشل تشغيل نقطة الاتصال') : '$e');
       }
     } else {
       await Native.stopHotspot();
       _hs = null;
       _hotspotOn = false;
-      await Future.delayed(const Duration(milliseconds: 800));
+      await Future<void>.delayed(const Duration(milliseconds: 800));
       await _refreshIps();
       await _beacon();
     }
     if (mounted) setState(() => _hotspotBusy = false);
-  }
-
-  Future<bool> _onOffer(IncomingOffer o) async {
-    if (AppState.I.autoAccept) return true;
-    if (!mounted) return false;
-    final r = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: K.card2,
-        title: Text('${o.from} عايز يبعتلك'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text('${o.files.length} ملف • ${fmtSize(o.total)}',
-                style: const TextStyle(color: K.gold, fontWeight: FontWeight.w700)),
-            const SizedBox(height: 10),
-            for (final f in o.files.take(4))
-              Text('• ${baseName(f.name)}', maxLines: 1, overflow: TextOverflow.ellipsis),
-            if (o.files.length > 4) Text('و ${o.files.length - 4} كمان…', style: const TextStyle(color: K.sub)),
-          ],
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('رفض')),
-          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('قبول')),
-        ],
-      ),
-    );
-    return r ?? false;
-  }
-
-  void _onTask(TransferTask t) {
-    AppState.I.addTask(t);
-    if (!mounted) return;
-    Navigator.of(context).push(MaterialPageRoute(builder: (_) => TransferScreen(task: t)));
   }
 
   String _wifiQr(String ssid, String pass, int sec) {
@@ -170,152 +122,213 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
     return 'WIFI:T:$t;S:${esc(ssid)};P:${esc(pass)};;';
   }
 
+  Widget _qr(String data, double size) => Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(20)),
+        child: QrImageView(data: data, size: size, backgroundColor: Colors.white),
+      );
+
   @override
   Widget build(BuildContext context) {
     final st = AppState.I;
     final hs = _hs;
+    final info = _info();
     return Scaffold(
       appBar: AppBar(title: const Text('استقبال')),
-      body: ListView(
-        padding: const EdgeInsets.all(20),
-        children: [
-          const Center(
-            child: Radar(size: 210, child: Icon(Icons.south_west_rounded, color: K.gold, size: 36)),
-          ),
-          const Center(
-            child: Text('جاهز للاستقبال', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
-          ),
-          const SizedBox(height: 4),
-          Center(child: Text('ظاهر باسم: ${st.deviceName}', style: const TextStyle(color: K.sub))),
-          if (_err != null) ...[
-            const SizedBox(height: 14),
-            Panel(border: const Color(0x55FF5E5B), child: Text(_err!, style: const TextStyle(color: K.danger))),
-          ],
-          const SectionTitle('الشبكة'),
-          Panel(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 640),
+          child: ListenableBuilder(
+            listenable: st,
+            builder: (context, _) => ListView(
+              padding: const EdgeInsets.all(20),
               children: [
-                const Text('عنوان الجهاز ده:', style: TextStyle(color: K.sub, fontSize: 12)),
-                const SizedBox(height: 8),
-                if (_ips.isEmpty)
-                  const Text('مش متوصل بأي شبكة — شغّل الواي فاي أو نقطة الاتصال', style: TextStyle(color: K.danger))
-                else
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
+                Center(
+                  child: Radar(
+                    size: 190,
+                    child: Avatar(name: Cfg.name, size: 60, palette: Cfg.avatar),
+                  ),
+                ),
+                const Center(
+                  child: Text('جاهز للاستقبال', style: TextStyle(fontSize: 21, fontWeight: FontWeight.w800)),
+                ),
+                const SizedBox(height: 4),
+                Center(child: Text('ظاهر باسم: ${Cfg.name}', style: const TextStyle(color: K.sub))),
+                if (st.server.error != null) ...[
+                  const SizedBox(height: 14),
+                  Panel(
+                    border: const Color(0x55EF4444),
+                    child: Text(st.server.error!, style: const TextStyle(color: K.danger)),
+                  ),
+                ],
+                if (Firewall.supported && st.firewallOk == false) ...[
+                  const SizedBox(height: 14),
+                  _firewallCard(),
+                ],
+                const SectionTitle('امسح الكود من الجهاز التاني'),
+                Panel(
+                  child: Column(
                     children: [
-                      for (final ip in _ips)
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                          decoration: BoxDecoration(
-                            color: K.goldSoft,
-                            borderRadius: BorderRadius.circular(20),
+                      if (_ips.isEmpty)
+                        const Padding(
+                          padding: EdgeInsets.all(12),
+                          child: Text('مش متوصل بأي شبكة — شغّل الواي فاي أو نقطة الاتصال',
+                              style: TextStyle(color: K.danger)),
+                        )
+                      else
+                        _qr(info.encode(), 200),
+                      const SizedBox(height: 12),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        alignment: WrapAlignment.center,
+                        children: [
+                          for (final ip in _ips)
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                              decoration: BoxDecoration(color: K.accentSoft, borderRadius: BorderRadius.circular(20)),
+                              child: Text(ip,
+                                  textDirection: TextDirection.ltr,
+                                  style: const TextStyle(color: K.cyan, fontWeight: FontWeight.w700)),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          TextButton.icon(
+                            onPressed: () async {
+                              await Clipboard.setData(ClipboardData(text: info.encode()));
+                              if (context.mounted) snack(context, 'اتنسخ كود الاتصال — الصقه في "IP / كود" على الجهاز التاني');
+                            },
+                            icon: const Icon(Icons.copy_rounded, size: 18),
+                            label: const Text('نسخ كود الاتصال'),
                           ),
-                          child: Text(ip,
-                              textDirection: TextDirection.ltr,
-                              style: const TextStyle(color: K.gold, fontWeight: FontWeight.w700)),
-                        ),
+                          TextButton.icon(
+                            onPressed: _refreshIps,
+                            icon: const Icon(Icons.refresh_rounded, size: 18),
+                            label: const Text('تحديث'),
+                          ),
+                        ],
+                      ),
+                      const Hint(
+                        'أي جهاز على نفس الواي فاي أو متوصل بنقطة الاتصال هيلاقيك تلقائي في الرادار. '
+                        'اللي يمسح الكود بيتقبل على طول من غير سؤال.',
+                        align: TextAlign.center,
+                      ),
                     ],
                   ),
-                const SizedBox(height: 10),
-                const Text(
-                  'أي جهاز على نفس الواي فاي أو متوصل بنقطة الاتصال هيلاقيك تلقائي.',
-                  style: TextStyle(color: K.sub, fontSize: 12, height: 1.5),
                 ),
+                if (Platform.isAndroid) ...[
+                  const SectionTitle('نقطة اتصال سريعة (من غير راوتر ولا إنترنت)'),
+                  Panel(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(Icons.wifi_tethering_rounded, color: K.cyan),
+                            const SizedBox(width: 12),
+                            const Expanded(
+                              child: Text('اعمل شبكة واي فاي من الموبايل ده', style: TextStyle(height: 1.5)),
+                            ),
+                            _hotspotBusy
+                                ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))
+                                : Switch(value: _hotspotOn, onChanged: _toggleHotspot),
+                          ],
+                        ),
+                        if (hs != null) ...[
+                          const SizedBox(height: 14),
+                          Center(
+                            child: _qr(
+                              _wifiQr('${hs['ssid'] ?? ''}', '${hs['pass'] ?? ''}', (hs['sec'] as num?)?.toInt() ?? 1),
+                              150,
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          _kv('اسم الشبكة', '${hs['ssid'] ?? ''}'),
+                          _kv('الباسورد', '${hs['pass'] ?? ''}'),
+                          const Hint(
+                            'الكود ده للكاميرا العادية أو للكمبيوتر: اتصل بالشبكة دي، وبعدين افتح "إرسال". '
+                            'كود Turbo Share اللي فوق فيه بيانات الشبكة كمان فالموبايل التاني بيتصل لوحده.',
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SectionTitle('البلوتوث'),
+                  Panel(
+                    child: Row(
+                      children: [
+                        Icon(_bt == 'on' ? Icons.bluetooth_searching_rounded : Icons.bluetooth_disabled_rounded,
+                            color: _bt == 'on' ? K.cyan : K.sub),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Text(
+                            _bt == 'on'
+                                ? 'شغال: الموبايلات القريبة تلاقيك وتاخد بيانات الاتصال تلقائي'
+                                : _bt == 'off'
+                                    ? 'البلوتوث مقفول'
+                                    : (_bt.isEmpty ? 'بيجهّز…' : _bt),
+                            style: const TextStyle(height: 1.5),
+                          ),
+                        ),
+                        if (_bt != 'on')
+                          TextButton(
+                            onPressed: () async {
+                              await Native.enableBt();
+                              await Future<void>.delayed(const Duration(seconds: 2));
+                              await _beacon();
+                            },
+                            child: const Text('تشغيل'),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+                const SectionTitle('الأمان'),
+                Panel(
+                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+                  child: Row(
+                    children: [
+                      const Expanded(child: Text('قبول أي جهاز تلقائي من غير ما يسألني')),
+                      Switch(value: Cfg.autoAcceptAll, onChanged: st.setAutoAccept),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Hint('الملفات بتتحفظ في:\n${st.receiveDir}'),
               ],
             ),
           ),
-          if (Platform.isAndroid) ...[
-            const SectionTitle('نقطة اتصال سريعة'),
-            Panel(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      const Icon(Icons.wifi_tethering, color: K.gold),
-                      const SizedBox(width: 12),
-                      const Expanded(
-                        child: Text('اعمل شبكة واي فاي من الموبايل ده — مش محتاج راوتر ولا إنترنت',
-                            style: TextStyle(height: 1.5)),
-                      ),
-                      _hotspotBusy
-                          ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))
-                          : Switch(value: _hotspotOn, onChanged: _toggleHotspot),
-                    ],
-                  ),
-                  if (hs != null) ...[
-                    const SizedBox(height: 14),
-                    Center(
-                      child: Container(
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(color: Colors.white, borderRadius: BorderRadius.circular(16)),
-                        child: QrImageView(
-                          data: _wifiQr('${hs['ssid'] ?? ''}', '${hs['pass'] ?? ''}',
-                              (hs['sec'] as num?)?.toInt() ?? 1),
-                          size: 180,
-                          backgroundColor: Colors.white,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    _kv('اسم الشبكة', '${hs['ssid'] ?? ''}'),
-                    _kv('الباسورد', '${hs['pass'] ?? ''}'),
-                    const SizedBox(height: 6),
-                    const Text(
-                      'امسح الكود بكاميرا الموبايل التاني، أو اتصل بالشبكة دي من الكمبيوتر، وبعدين افتح "إرسال".',
-                      style: TextStyle(color: K.sub, fontSize: 12, height: 1.5),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-            const SectionTitle('البلوتوث'),
-            Panel(
-              child: Row(
-                children: [
-                  Icon(_bt == 'on' ? Icons.bluetooth_searching : Icons.bluetooth_disabled,
-                      color: _bt == 'on' ? K.gold : K.sub),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      _bt == 'on'
-                          ? 'شغال: الموبايلات القريبة تقدر تلاقيك وتتصل بيك تلقائي'
-                          : _bt == 'off'
-                              ? 'البلوتوث مقفول'
-                              : (_bt.isEmpty ? 'بيجهّز…' : _bt),
-                      style: const TextStyle(height: 1.5),
-                    ),
-                  ),
-                  if (_bt != 'on')
-                    TextButton(
-                      onPressed: () async {
-                        await Native.enableBt();
-                        await Future.delayed(const Duration(seconds: 2));
-                        await _beacon();
-                      },
-                      child: const Text('تشغيل'),
-                    ),
-                ],
-              ),
-            ),
-          ],
-          const SectionTitle('إعدادات'),
-          ListenableBuilder(
-            listenable: st,
-            builder: (context, _) => Panel(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-              child: Row(
-                children: [
-                  const Expanded(child: Text('قبول تلقائي من غير ما يسألني')),
-                  Switch(value: st.autoAccept, onChanged: st.setAutoAccept),
-                ],
-              ),
-            ),
+        ),
+      ),
+    );
+  }
+
+  Widget _firewallCard() {
+    return Panel(
+      border: const Color(0x55F59E0B),
+      child: Row(
+        children: [
+          const Icon(Icons.shield_outlined, color: K.warn),
+          const SizedBox(width: 12),
+          const Expanded(
+            child: Text('الجدار الناري في ويندوز ممكن يمنع الأجهزة التانية توصلك.', style: TextStyle(height: 1.5)),
           ),
-          const SizedBox(height: 12),
-          Hint('الملفات بتتحفظ في:\n${st.receiveDir}'),
+          _fwBusy
+              ? const SizedBox(width: 22, height: 22, child: CircularProgressIndicator(strokeWidth: 2))
+              : FilledButton(
+                  onPressed: () async {
+                    setState(() => _fwBusy = true);
+                    final ok = await AppState.I.allowFirewall();
+                    if (!mounted) return;
+                    setState(() => _fwBusy = false);
+                    snack(context, ok ? 'تمام — الجدار الناري سامح للتطبيق' : 'ماتمش — جرّب ملف TurboShare-Firewall.bat');
+                  },
+                  child: const Text('السماح'),
+                ),
         ],
       ),
     );
@@ -328,8 +341,7 @@ class _ReceiveScreenState extends State<ReceiveScreen> {
             Text('$k: ', style: const TextStyle(color: K.sub)),
             Expanded(
               child: SelectableText(v,
-                  textDirection: TextDirection.ltr,
-                  style: const TextStyle(color: K.gold, fontWeight: FontWeight.w700)),
+                  textDirection: TextDirection.ltr, style: const TextStyle(color: K.cyan, fontWeight: FontWeight.w700)),
             ),
           ],
         ),

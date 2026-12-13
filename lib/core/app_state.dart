@@ -1,49 +1,214 @@
+import 'dart:async';
 import 'dart:io';
-import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 
 import 'discovery.dart';
+import 'firewall.dart';
 import 'models.dart';
 import 'native.dart';
-import 'transfer.dart';
+import 'partials.dart';
+import 'prefs.dart';
+import 'server.dart';
+import 'session.dart';
 import 'utils.dart';
+import 'webshare.dart';
 
+/// Global app state: settings, selection, sessions, history, trusted devices.
 class AppState extends ChangeNotifier {
   AppState._();
   static final AppState I = AppState._();
 
-  final String id = List.generate(12, (_) => Random().nextInt(16).toRadixString(16)).join();
-  String deviceName = 'جهازي';
-  String receiveDir = '';
-  bool autoAccept = false;
+  final GlobalKey<NavigatorState> navKey = GlobalKey<NavigatorState>();
 
   final Map<String, ShareItem> selected = {};
-  final List<TransferTask> history = [];
-  final ReceiverServer receiver = ReceiverServer();
+  final List<Session> sessions = [];
+  List<HistoryEntry> history = [];
+  final ReceiverServer server = ReceiverServer();
   final Discovery discovery = Discovery();
+  final WebShareServer web = WebShareServer();
+
+  bool? firewallOk;
+  int _receiveScreens = 0;
+  Timer? _fgTimer;
+  bool _fgOn = false;
+  Timer? _histSave;
+
+  /// UI hooks (set by main.dart).
+  void Function(Session s)? openRoom;
+  Future<AskResult> Function(Map<String, dynamic> hello)? askConnection;
+  void Function(String msg)? toast;
+
+  String get deviceName => Cfg.name;
+  String get receiveDir => Cfg.receiveDir;
 
   Future<void> init() async {
+    await Store.init();
+    await Cfg.load();
+    if (Cfg.name.isEmpty) {
+      try {
+        Cfg.name = Platform.isAndroid ? await Native.deviceName() : Platform.localHostname;
+      } catch (_) {
+        Cfg.name = 'جهازي';
+      }
+      if (Cfg.name.trim().isEmpty) Cfg.name = 'جهازي';
+      Store.setStr('name', Cfg.name);
+    }
     try {
-      deviceName = Platform.isAndroid ? await Native.deviceName() : Platform.localHostname;
+      Cfg.receiveDir = await resolveReceiveDir(Cfg.customDir);
     } catch (_) {}
-    try {
-      receiveDir = await resolveReceiveDir();
-    } catch (_) {}
+    await Partials.load(Cfg.receiveDir);
+    history = Store.loadHistory();
+
+    server.findSession = (sid) {
+      for (final s in sessions) {
+        if (s.sid == sid) return s;
+      }
+      return null;
+    };
+    server.onAsk = (hello) async {
+      final f = askConnection;
+      if (f == null) return const AskResult(false, false);
+      return f(hello);
+    };
+    server.onTrust = (id, name) => trust(id, name);
+    server.onSession = (s) {
+      _addSession(s);
+      openRoom?.call(s);
+    };
+    await server.start();
+
+    web.selection = () => selected.values.toList();
+    web.onUploaded = (path) {
+      _addHistory(HistoryEntry(
+        id: 'web:${DateTime.now().microsecondsSinceEpoch}',
+        name: baseName(path),
+        path: path,
+        size: _len(path),
+        incoming: true,
+        peer: 'المتصفح (WebShare)',
+        time: DateTime.now().millisecondsSinceEpoch,
+        status: 'ok',
+      ));
+    };
+
+    await _updateVisibility();
+    if (Firewall.supported) {
+      Firewall.isAllowed().then((v) {
+        firewallOk = v;
+        notifyListeners();
+      });
+    }
   }
 
+  int _len(String p) {
+    try {
+      return File(p).lengthSync();
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  // ---------------------------------------------------------------- visibility
+  Future<void> enterReceive() async {
+    _receiveScreens++;
+    await _updateVisibility();
+  }
+
+  Future<void> leaveReceive() async {
+    if (_receiveScreens > 0) _receiveScreens--;
+    await _updateVisibility();
+  }
+
+  Future<void> _updateVisibility() async {
+    final visible = _receiveScreens > 0 || Cfg.alwaysVisible;
+    if (visible) {
+      if (!server.running) await server.start();
+      await discovery.startAnnounce();
+    } else {
+      discovery.stopAnnounce();
+    }
+  }
+
+  // ---------------------------------------------------------------- settings
   void rename(String n) {
     final v = n.trim();
     if (v.isEmpty) return;
-    deviceName = v;
+    Cfg.name = v;
+    Store.setStr('name', v);
+    notifyListeners();
+  }
+
+  void setAvatar(int i) {
+    Cfg.avatar = i;
+    Store.setInt('avatar', i);
     notifyListeners();
   }
 
   void setAutoAccept(bool v) {
-    autoAccept = v;
+    Cfg.autoAcceptAll = v;
+    Store.setBool('autoAcceptAll', v);
     notifyListeners();
   }
 
+  void setEncrypt(bool v) {
+    Cfg.encrypt = v;
+    Store.setBool('encrypt', v);
+    notifyListeners();
+  }
+
+  void setVerify(bool v) {
+    Cfg.verify = v;
+    Store.setBool('verify', v);
+    notifyListeners();
+  }
+
+  void setStreams(int v) {
+    Cfg.streams = v < 1 ? 1 : (v > 8 ? 8 : v);
+    Store.setInt('streams', Cfg.streams);
+    notifyListeners();
+  }
+
+  Future<void> setAlwaysVisible(bool v) async {
+    Cfg.alwaysVisible = v;
+    Store.setBool('alwaysVisible', v);
+    await _updateVisibility();
+    notifyListeners();
+  }
+
+  Future<void> setReceiveDir(String? custom) async {
+    Cfg.customDir = custom ?? '';
+    Store.setStr('customDir', Cfg.customDir);
+    Cfg.receiveDir = await resolveReceiveDir(Cfg.customDir);
+    await Partials.load(Cfg.receiveDir);
+    notifyListeners();
+  }
+
+  Future<bool> allowFirewall() async {
+    final v = await Firewall.allow();
+    firewallOk = v;
+    notifyListeners();
+    return v;
+  }
+
+  // ---------------------------------------------------------------- trusted
+  bool isTrusted(String id) => Cfg.trusted.containsKey(id);
+
+  void trust(String id, String name) {
+    if (id.isEmpty) return;
+    Cfg.trusted[id] = name;
+    Store.saveTrusted(Cfg.trusted);
+    notifyListeners();
+  }
+
+  void untrust(String id) {
+    Cfg.trusted.remove(id);
+    Store.saveTrusted(Cfg.trusted);
+    notifyListeners();
+  }
+
+  // ---------------------------------------------------------------- selection
   bool isSelected(String path) => selected.containsKey(path);
 
   int get selectedSize => selected.values.fold<int>(0, (a, b) => a + b.size);
@@ -52,6 +217,17 @@ class AppState extends ChangeNotifier {
     if (selected.remove(it.path) == null) {
       selected[it.path] = it;
       if (it.isDir) _computeDir(it);
+    }
+    notifyListeners();
+  }
+
+  void selectMany(List<ShareItem> items, bool select) {
+    for (final it in items) {
+      if (select) {
+        selected[it.path] = it;
+      } else {
+        selected.remove(it.path);
+      }
     }
     notifyListeners();
   }
@@ -77,8 +253,141 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  void addTask(TransferTask t) {
-    history.insert(0, t);
+  // ---------------------------------------------------------------- sessions
+  List<Session> get openSessions => sessions.where((s) => s.isOpen).toList();
+
+  void _addSession(Session s) {
+    s.onItemUpdate = _onItemUpdate;
+    s.onClip = (ss, text) => toast?.call('📋 وصل نص من ${ss.peerName} واتنسخ للحافظة');
+    s.addListener(_onSessionChange);
+    sessions.insert(0, s);
+    _fgTimer ??= Timer.periodic(const Duration(seconds: 1), (_) => _fgTick());
+    notifyListeners();
+  }
+
+  int _openCount = -1;
+  void _onSessionChange() {
+    final n = openSessions.length;
+    if (n != _openCount) {
+      _openCount = n;
+      notifyListeners();
+    }
+  }
+
+  /// Connects to a receiver, sends the current selection, opens the room.
+  Session connectTo(ConnectInfo ci, {bool sendSelection = true}) {
+    final s = Session.connect(
+      name: ci.name,
+      ips: ci.ips,
+      port: ci.port,
+      tlsPort: ci.tlsPort,
+      peerId: ci.id,
+      token: ci.token,
+    );
+    _addSession(s);
+    if (sendSelection && selected.isNotEmpty) {
+      final items = selected.values.toList();
+      selected.clear();
+      s.offer(items);
+    }
+    notifyListeners();
+    return s;
+  }
+
+  Future<void> _fgTick() async {
+    var busy = false;
+    var done = 0;
+    var total = 0;
+    var speed = 0.0;
+    for (final s in sessions) {
+      if (s.busy && s.isOpen) {
+        busy = true;
+        done += s.doneBytes;
+        total += s.totalBytes;
+        speed += s.speed;
+      }
+    }
+    if (!Platform.isAndroid) return;
+    if (busy) {
+      final pct = total > 0 ? (done * 100 ~/ total) : 0;
+      final text = '$pct% • ${fmtSpeed(speed)}';
+      if (!_fgOn) {
+        _fgOn = true;
+        await Native.fgStart('Turbo Share — جاري النقل', text);
+        await Native.keepAwake(true);
+      } else {
+        await Native.fgUpdate('Turbo Share — جاري النقل', text, pct);
+      }
+    } else if (_fgOn) {
+      _fgOn = false;
+      await Native.fgStop();
+      await Native.keepAwake(false);
+    }
+  }
+
+  // ---------------------------------------------------------------- history
+  void _onItemUpdate(Session s, TItem it) {
+    String status;
+    switch (it.state) {
+      case FState.done:
+        status = it.verify == VState.mismatch ? 'mismatch' : 'ok';
+        break;
+      case FState.failed:
+        status = 'failed';
+        break;
+      case FState.cancelled:
+        status = 'cancelled';
+        break;
+      default:
+        return;
+    }
+    final id = '${s.sid}:${it.id}';
+    for (final h in history) {
+      if (h.id == id) {
+        h.status = status;
+        if (it.path != null) h.path = it.path!;
+        _saveHistorySoon();
+        notifyListeners();
+        return;
+      }
+    }
+    _addHistory(HistoryEntry(
+      id: id,
+      name: it.displayName,
+      path: it.path ?? '',
+      size: it.size,
+      incoming: it.incoming,
+      peer: s.peerName,
+      time: DateTime.now().millisecondsSinceEpoch,
+      status: status,
+    ));
+  }
+
+  void _addHistory(HistoryEntry e) {
+    history.insert(0, e);
+    _saveHistorySoon();
+    notifyListeners();
+  }
+
+  void _saveHistorySoon() {
+    _histSave?.cancel();
+    _histSave = Timer(const Duration(seconds: 1), () => Store.saveHistory(history));
+  }
+
+  void removeHistory(HistoryEntry e, {bool deleteFile = false}) {
+    history.remove(e);
+    if (deleteFile && e.path.isNotEmpty) {
+      try {
+        File(e.path).deleteSync();
+      } catch (_) {}
+    }
+    _saveHistorySoon();
+    notifyListeners();
+  }
+
+  void clearHistory(bool incoming) {
+    history.removeWhere((e) => e.incoming == incoming);
+    _saveHistorySoon();
     notifyListeners();
   }
 }

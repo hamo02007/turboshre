@@ -3,7 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 
-/// Bridge to the Android native side (MainActivity.kt).
+/// Bridge to the Android native side (MainActivity.kt / TransferService.kt).
 /// On Windows / Linux every call is a safe no-op.
 class Native {
   static const MethodChannel _ch = MethodChannel('turbo_share/native');
@@ -20,106 +20,86 @@ class Native {
     }
   }
 
-  static Future<bool> requestPerms(String group) async {
-    if (!isAndroid) return true;
+  static Future<T?> _safe<T>(String method, [Map<String, dynamic>? args]) async {
     try {
-      return (await _call<bool>('requestPermissions', {'group': group})) ?? false;
+      return await _call<T>(method, args);
     } catch (_) {
-      return false;
+      return null;
     }
-  }
-
-  static Future<bool> hasAllFiles() async {
-    if (!isAndroid) return true;
-    try {
-      return (await _call<bool>('hasAllFiles')) ?? false;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  static Future<void> openAllFilesSettings() async {
-    try {
-      await _call('openAllFilesSettings');
-    } catch (_) {}
   }
 
   static List<Map<String, dynamic>> _maps(List<dynamic>? raw) =>
       (raw ?? const []).map((e) => Map<String, dynamic>.from(e as Map)).toList();
 
-  static Future<List<Map<String, dynamic>>> queryMedia(String type) async {
-    try {
-      return _maps(await _call<List<dynamic>>('queryMedia', {'type': type}));
-    } catch (_) {
-      return [];
-    }
+  // ---------------------------------------------------------------- system
+  static Future<int> sdkInt() async => (await _safe<int>('sdkInt')) ?? 0;
+
+  /// group: media | nearby | notify
+  static Future<bool> requestPerms(String group) async {
+    if (!isAndroid) return true;
+    return (await _safe<bool>('requestPermissions', {'group': group})) ?? false;
   }
 
-  static Future<List<Map<String, dynamic>>> listApps() async {
-    try {
-      return _maps(await _call<List<dynamic>>('listApps'));
-    } catch (_) {
-      return [];
-    }
+  static Future<bool> hasPerms(String group) async {
+    if (!isAndroid) return true;
+    return (await _safe<bool>('hasPermissions', {'group': group})) ?? false;
   }
 
-  static Future<Uint8List?> videoThumb(String path) async {
-    try {
-      return await _call<Uint8List>('videoThumb', {'path': path});
-    } catch (_) {
-      return null;
-    }
+  static Future<bool> hasAllFiles() async {
+    if (!isAndroid) return true;
+    return (await _safe<bool>('hasAllFiles')) ?? false;
   }
 
-  static Future<String> deviceName() async {
-    try {
-      return (await _call<String>('deviceName')) ?? 'Android';
-    } catch (_) {
-      return 'Android';
-    }
+  static Future<void> openAllFilesSettings() async => _safe('openAllFilesSettings');
+
+  static Future<bool> canInstall() async {
+    if (!isAndroid) return true;
+    return (await _safe<bool>('canInstall')) ?? false;
   }
 
-  static Future<String?> downloadsDir() async {
-    try {
-      return await _call<String>('downloadsDir');
-    } catch (_) {
-      return null;
-    }
+  static Future<void> openInstallSettings() async => _safe('openInstallSettings');
+
+  static Future<bool> locationOn() async {
+    if (!isAndroid) return true;
+    return (await _safe<bool>('locationOn')) ?? true;
   }
 
-  static Future<String?> externalRoot() async {
-    try {
-      return await _call<String>('externalRoot');
-    } catch (_) {
-      return null;
-    }
-  }
+  static Future<void> openLocationSettings() async => _safe('openLocationSettings');
 
-  static Future<String?> appExternalDir() async {
-    try {
-      return await _call<String>('appExternalDir');
-    } catch (_) {
-      return null;
-    }
-  }
+  static Future<String> deviceName() async => (await _safe<String>('deviceName')) ?? 'Android';
 
-  static Future<void> scanFile(String path) async {
-    try {
-      await _call('scanFile', {'path': path});
-    } catch (_) {}
-  }
+  static Future<String?> downloadsDir() => _safe<String>('downloadsDir');
+  static Future<String?> externalRoot() => _safe<String>('externalRoot');
+  static Future<String?> appExternalDir() => _safe<String>('appExternalDir');
 
-  static Future<void> setMulticast(bool on) async {
-    try {
-      await _call('multicast', {'on': on});
-    } catch (_) {}
-  }
+  static Future<void> scanFile(String path) async => _safe('scanFile', {'path': path});
 
-  static Future<void> keepAwake(bool on) async {
-    try {
-      await _call('keepAwake', {'on': on});
-    } catch (_) {}
-  }
+  /// 'ok' | 'no_app' | 'need_install_permission' | 'error'
+  static Future<String> openFile(String path) async =>
+      (await _safe<String>('openFile', {'path': path})) ?? 'error';
+
+  // ---------------------------------------------------------------- media
+  static Future<List<Map<String, dynamic>>> queryMedia(String type) async =>
+      _maps(await _safe<List<dynamic>>('queryMedia', {'type': type}));
+
+  static Future<List<Map<String, dynamic>>> listApps() async => _maps(await _safe<List<dynamic>>('listApps'));
+
+  static Future<Uint8List?> videoThumb(String path) => _safe<Uint8List>('videoThumb', {'path': path});
+
+  // ---------------------------------------------------------------- background transfer
+  static Future<void> fgStart(String title, String text) async =>
+      _safe('fgStart', {'title': title, 'text': text});
+
+  static Future<void> fgUpdate(String title, String text, int progress) async =>
+      _safe('fgUpdate', {'title': title, 'text': text, 'progress': progress});
+
+  static Future<void> fgStop() async => _safe('fgStop');
+
+  // ---------------------------------------------------------------- wifi
+  static Future<void> setMulticast(bool on) async => _safe('multicast', {'on': on});
+
+  /// High-performance Wi-Fi lock during transfers.
+  static Future<void> keepAwake(bool on) async => _safe('keepAwake', {'on': on});
 
   /// Starts an Android Local-Only Hotspot. Returns {ssid, pass, sec}.
   /// Throws PlatformException with an Arabic message on failure.
@@ -128,56 +108,35 @@ class Native {
     return Map<String, dynamic>.from(r ?? const {});
   }
 
-  static Future<void> stopHotspot() async {
-    try {
-      await _call('stopHotspot');
-    } catch (_) {}
-  }
-
-  static Future<bool> btEnabled() async {
-    try {
-      return (await _call<bool>('btEnabled')) ?? false;
-    } catch (_) {
-      return false;
-    }
-  }
-
-  static Future<void> enableBt() async {
-    try {
-      await _call('enableBt');
-    } catch (_) {}
-  }
-
-  /// Receiver: advertise over BLE and serve [payload] (JSON) through GATT.
-  static Future<void> startBeacon(String payload, String name) async {
-    await _call('startBeacon', {'payload': payload, 'name': name});
-  }
-
-  static Future<void> stopBeacon() async {
-    try {
-      await _call('stopBeacon');
-    } catch (_) {}
-  }
-
-  /// Sender: stream of nearby receivers found over BLE {id, name, rssi}.
-  static Stream<Map<String, dynamic>> bleScan() =>
-      _scan.receiveBroadcastStream().map((e) => Map<String, dynamic>.from(e as Map));
-
-  /// Sender: connect over BLE and read the receiver's connection info (JSON).
-  static Future<String> blePair(String id) async {
-    final r = await _call<String>('blePair', {'id': id});
-    if (r == null) throw 'تعذّر قراءة بيانات الاتصال';
-    return r;
-  }
+  static Future<void> stopHotspot() async => _safe('stopHotspot');
 
   /// Sender: join the receiver's hotspot (Android 10+ shows a system prompt).
   static Future<bool> connectWifi(String ssid, String pass, int sec) async {
     return (await _call<bool>('connectWifi', {'ssid': ssid, 'pass': pass, 'sec': sec})) ?? false;
   }
 
-  static Future<void> releaseWifi() async {
-    try {
-      await _call('releaseWifi');
-    } catch (_) {}
+  static Future<void> releaseWifi() async => _safe('releaseWifi');
+
+  // ---------------------------------------------------------------- bluetooth
+  static Future<bool> btEnabled() async => (await _safe<bool>('btEnabled')) ?? false;
+
+  static Future<void> enableBt() async => _safe('enableBt');
+
+  /// Receiver: advertise over BLE and serve [payload] (connection info) through GATT.
+  static Future<void> startBeacon(String payload, String name) async {
+    await _call('startBeacon', {'payload': payload, 'name': name});
+  }
+
+  static Future<void> stopBeacon() async => _safe('stopBeacon');
+
+  /// Sender: stream of nearby receivers found over BLE {id, name, rssi}.
+  static Stream<Map<String, dynamic>> bleScan() =>
+      _scan.receiveBroadcastStream().map((e) => Map<String, dynamic>.from(e as Map));
+
+  /// Sender: connect over BLE and read the receiver's connection info.
+  static Future<String> blePair(String id) async {
+    final r = await _call<String>('blePair', {'id': id});
+    if (r == null) throw 'تعذّر قراءة بيانات الاتصال';
+    return r;
   }
 }

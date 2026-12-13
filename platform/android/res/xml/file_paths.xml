@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Turbo Share: folders the app may share through FileProvider
+     (open received files / install received APKs). -->
+<paths>
+    <external-path name="external" path="." />
+    <external-files-path name="external_files" path="." />
+    <files-path name="files" path="." />
+    <cache-path name="cache" path="." />
+    <!-- SD cards and other volumes under /storage -->
+    <root-path name="root" path="." />
+</paths>
