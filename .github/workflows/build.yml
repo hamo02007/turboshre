@@ -131,7 +131,7 @@ jobs:
       - run: ls -la dist || true
       - uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.0.${{ github.run_number }}
-          name: Turbo Share v2.0.${{ github.run_number }}
+          tag_name: v3.0.${{ github.run_number }}
+          name: Turbo Share v3.0.${{ github.run_number }}
           files: dist/*
           fail_on_unmatched_files: false
