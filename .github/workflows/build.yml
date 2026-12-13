@@ -1,0 +1,119 @@
+name: Build Turbo Share
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Generate Flutter project and add Turbo Share code
+        run: |
+          flutter create --org com.m7mdov --project-name turbo_share --platforms=android app
+          rm -rf app/lib app/test app/analysis_options.yaml
+          cp -r lib app/lib
+          cp pubspec.yaml app/pubspec.yaml
+          python3 tool/patch_android.py app
+      - name: Build APK
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter build apk --release
+          mkdir -p ../out
+          cp build/app/outputs/flutter-apk/app-release.apk ../out/TurboShare-android.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TurboShare-android
+          path: out/TurboShare-android.apk
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Generate Flutter project and add Turbo Share code
+        shell: bash
+        run: |
+          flutter create --org com.m7mdov --project-name turbo_share --platforms=windows app
+          rm -rf app/lib app/test app/analysis_options.yaml
+          cp -r lib app/lib
+          cp pubspec.yaml app/pubspec.yaml
+      - name: Build Windows
+        working-directory: app
+        shell: bash
+        run: |
+          flutter pub get
+          flutter build windows --release
+      - name: Zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path out | Out-Null
+          Compress-Archive -Path app/build/windows/x64/runner/Release/* -DestinationPath out/TurboShare-windows.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TurboShare-windows
+          path: out/TurboShare-windows.zip
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang cmake ninja-build pkg-config libgtk-3-dev liblzma-dev
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - name: Generate Flutter project and add Turbo Share code
+        run: |
+          flutter create --org com.m7mdov --project-name turbo_share --platforms=linux app
+          rm -rf app/lib app/test app/analysis_options.yaml
+          cp -r lib app/lib
+          cp pubspec.yaml app/pubspec.yaml
+      - name: Build Linux
+        working-directory: app
+        run: |
+          flutter pub get
+          flutter build linux --release
+          mkdir -p ../out
+          tar -czf ../out/TurboShare-linux.tar.gz -C build/linux/x64/release/bundle .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TurboShare-linux
+          path: out/TurboShare-linux.tar.gz
+
+  release:
+    needs: [android, windows, linux]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: ls -la dist || true
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: Turbo Share v1.0.${{ github.run_number }}
+          files: dist/*
+          fail_on_unmatched_files: false
